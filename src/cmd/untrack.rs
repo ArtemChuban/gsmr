@@ -6,7 +6,7 @@ use crate::graph;
 use crate::output::Out;
 
 pub fn run(ctx: &Ctx, branch: String) -> Result<Out> {
-    ctx.require_idle_and_clean()?;
+    ctx.require_idle()?;
     let _lock = ctx.store.lock()?;
     let mut st = ctx.load()?;
 

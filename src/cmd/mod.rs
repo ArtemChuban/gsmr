@@ -25,11 +25,18 @@ impl Ctx {
         self.store.load(&self.git)
     }
 
-    /// Preconditions shared by all mutating commands.
-    pub fn require_idle_and_clean(&self) -> Result<()> {
+    /// Precondition of commands that only touch gsmr state.
+    pub fn require_idle(&self) -> Result<()> {
         if let Some(op) = self.store.operation() {
             return Err(Error::OperationInProgress(op));
         }
+        Ok(())
+    }
+
+    /// Preconditions of commands that rewrite branches.
+    #[allow(dead_code)]
+    pub fn require_idle_and_clean(&self) -> Result<()> {
+        self.require_idle()?;
         if self.git.is_dirty()? {
             return Err(Error::DirtyWorktree);
         }

@@ -156,11 +156,12 @@ fn log_defaults_to_current_tree_and_all_shows_every_tree() {
 }
 
 #[test]
-fn mutating_commands_refuse_dirty_tree_and_pending_operation() {
+fn track_and_untrack_work_on_dirty_tree_but_not_during_operation() {
     let r = chain();
     std::fs::write(r.path().join("f"), "x").unwrap();
     r.git(&["add", "f"]);
-    assert_eq!(r.gsmr_err(&["untrack", "feat-b"]), "dirty_worktree");
+    r.gsmr_ok(&["untrack", "feat-b"]);
+    r.gsmr_ok(&["track", "feat-b", "--parent", "feat-a"]);
     r.git(&["reset", "-q", "--hard"]);
     std::fs::write(
         r.path().join(".git/gsmr/op.json"),
