@@ -54,7 +54,7 @@ gsmr sync        # fetch, re-parent, rebase onto fresh main, retarget MRs, delet
 | `track <branch> [--parent P] [--base SHA]` | Start tracking a branch, or re-parent a tracked one. Without `--parent`, the parent is the target branch of the branch's open MR. |
 | `untrack <branch>` | Stop tracking. The git branch is left alone. |
 | `ls [--all] [--remote]` | Show the tree. `--remote` adds MR state, draft flag, pipeline status and target mismatches. |
-| `restack [--all]` | Rebase branches onto their parents. Default scope: the current stack. |
+| `restack [--all] [--push]` | Rebase branches onto their parents. Default scope: the current stack. `--push` pushes the rewritten branches with `--force-with-lease`. |
 | `sync [--all]` | Fetch, find merged branches, move the stack onto the fresh trunk, retarget MRs, delete merged branches. |
 | `continue` / `abort` | Resume or cancel an operation stopped by a conflict. |
 | `completions <shell>` | Print a shell completion script (bash, zsh, fish, elvish, powershell). |
@@ -69,7 +69,7 @@ Branch status in `ls`: `ok`, `needs-restack`, `missing`.
 
 State lives in `<git-common-dir>/gsmr` (`state.json`, `op.json`), so it is shared by worktrees and never committed. The trunk and remote are detected once from `refs/remotes/origin/HEAD`.
 
-gsmr never pushes. After `restack` or `sync` it prints the `git push --force-with-lease` command for the rewritten branches.
+gsmr pushes only on request (`restack --push`). Otherwise, after `restack` or `sync` it prints the `git push --force-with-lease` command for the rewritten branches.
 
 ## Conflicts
 

@@ -105,6 +105,9 @@ pub struct Op {
     pub queue: Vec<String>,
     pub rewritten: Vec<String>,
     pub updated: Vec<String>,
+    /// Push the rewritten branches once the operation finishes (`restack --push`).
+    #[serde(default)]
+    pub push: bool,
     #[serde(default)]
     pub sync: SyncData,
 }
@@ -277,6 +280,7 @@ mod tests {
             queue: vec!["c".into()],
             rewritten: vec!["x".into()],
             updated: vec!["y".into()],
+            push: false,
             sync: SyncData {
                 merged: vec![("m".into(), "main".into())],
                 reparented: vec![("b".into(), "main".into())],

@@ -302,3 +302,21 @@ fn branch_checked_out_in_another_worktree() {
     assert_eq!(r.gsmr_err(&["restack"]), "branch_in_other_worktree");
     assert_eq!(r.git(&["symbolic-ref", "--short", "HEAD"]), "feat-a");
 }
+
+#[test]
+fn restack_push_pushes_rewritten_branches() {
+    let r = Repo::new().with_origin();
+    r.branch("feat-a", 1);
+    r.branch("feat-b", 1);
+    r.gsmr_ok(&["track", "feat-a", "--parent", "main"]);
+    r.gsmr_ok(&["track", "feat-b", "--parent", "feat-a"]);
+    r.git(&["push", "-q", "origin", "feat-a", "feat-b"]);
+    r.git(&["switch", "-q", "feat-a"]);
+    r.amend("a2");
+    r.git(&["switch", "-q", "feat-b"]);
+    let (code, out, _) = r.text(&["restack", "--push"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("pushed: feat-b"), "{out}");
+    assert!(!out.contains("push with"), "{out}");
+    assert_eq!(r.git(&["rev-parse", "origin/feat-b"]), r.rev("feat-b"));
+}

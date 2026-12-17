@@ -9,7 +9,7 @@ use crate::state::{Current, Op, State};
 
 const REBASE: [&str; 3] = ["-c", "rebase.updateRefs=false", "rebase"];
 
-pub fn run(ctx: &Ctx, all: bool) -> Result<Out> {
+pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
     ctx.require_idle_and_clean()?;
     let _lock = ctx.store.lock()?;
     let mut st = ctx.load()?;
@@ -25,6 +25,7 @@ pub fn run(ctx: &Ctx, all: bool) -> Result<Out> {
         queue,
         rewritten: vec![],
         updated: vec![],
+        push,
         sync: Default::default(),
     };
     drive(ctx, &mut st, &mut op)
@@ -61,7 +62,7 @@ pub fn drive(ctx: &Ctx, st: &mut State, op: &mut Op) -> Result<Out> {
             let out = if op.operation == "sync" {
                 super::sync::finish(ctx, st, op)
             } else {
-                Ok(finished(st, op))
+                finish_restack(ctx, st, op)
             };
             ctx.store.clear_op()?;
             out
@@ -73,6 +74,27 @@ pub fn drive(ctx: &Ctx, st: &mut State, op: &mut Op) -> Result<Out> {
             Err(e)
         }
     }
+}
+
+fn finish_restack(ctx: &Ctx, st: &State, op: &Op) -> Result<Out> {
+    let mut out = finished(st, op);
+    if op.push && !op.rewritten.is_empty() {
+        let mut args = vec!["push", "--force-with-lease", st.remote.as_str()];
+        args.extend(op.rewritten.iter().map(String::as_str));
+        ctx.git.run(&args).map_err(|e| {
+            Error::GitFailed(format!(
+                "branches were restacked, but the push failed ({e}); retry with: {}",
+                push_command(st, &op.rewritten).unwrap_or_default()
+            ))
+        })?;
+        out.json["pushed"] = json!(op.rewritten);
+        if let Some(i) = out.text.rfind("push with: ") {
+            out.text.truncate(i);
+        }
+        out.text
+            .push_str(&format!("pushed: {}", op.rewritten.join(", ")));
+    }
+    Ok(out)
 }
 
 fn drive_inner(ctx: &Ctx, st: &mut State, op: &mut Op) -> Result<Option<Out>> {
@@ -332,6 +354,7 @@ mod tests {
             queue: vec![],
             rewritten: rewritten.iter().map(|s| s.to_string()).collect(),
             updated: updated.iter().map(|s| s.to_string()).collect(),
+            push: false,
             sync: Default::default(),
         }
     }

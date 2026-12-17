@@ -97,15 +97,20 @@ the tracked parent; `gsmr sync` fixes that). In JSON this is the `remote` object
 Examples:
   gsmr restack          # current branch's ancestors, itself and all descendants
   gsmr restack --all    # every tracked tree
+  gsmr restack --push   # restack, then push the rewritten branches
 
 Branches whose parent still equals their base are left untouched. On a conflict
 gsmr stops with exit code 2 and prints the files and the next step; resolve them,
 `git add` the files and run `gsmr continue` (or `gsmr abort`). Afterwards push the
-rewritten branches with the `push` command from the output.")]
+rewritten branches with the `push` command from the output, or pass --push to let
+gsmr run `git push --force-with-lease` for them (also after `gsmr continue`).")]
     Restack {
         /// Restack every tracked tree, not only the current stack
         #[arg(short, long)]
         all: bool,
+        /// Push the rewritten branches with `--force-with-lease` when done
+        #[arg(short, long)]
+        push: bool,
     },
     /// Fetch, detect merged branches, move the stack onto the fresh trunk, retarget MRs
     #[command(after_help = "\

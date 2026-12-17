@@ -107,6 +107,7 @@ pub fn run(ctx: &Ctx, all: bool) -> Result<Out> {
         queue,
         rewritten: vec![],
         updated: vec![],
+        push: false,
     };
     drive(ctx, &mut st, &mut op)
 }
