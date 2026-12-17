@@ -150,6 +150,22 @@ mod tests {
     }
 
     #[test]
+    fn help_lists_every_code() {
+        use clap::CommandFactory;
+        let help = crate::cli::Cli::command()
+            .get_long_about()
+            .expect("long_about")
+            .to_string();
+        let listed = help
+            .split_once("Error codes (`error.code`): ")
+            .expect("error code list in --help")
+            .1;
+        let listed: HashSet<_> = listed.trim_end_matches('.').split(", ").collect();
+        let codes: HashSet<_> = all().iter().map(|e| e.code()).collect();
+        assert_eq!(listed, codes, "--help error code list is out of sync");
+    }
+
+    #[test]
     fn codes_are_unique_snake_case_and_stable() {
         let codes: Vec<_> = all().iter().map(|e| e.code()).collect();
         let set: HashSet<_> = codes.iter().collect();

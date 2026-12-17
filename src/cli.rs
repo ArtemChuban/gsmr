@@ -13,7 +13,7 @@ gsmr stores which branch sits on top of which (locally, in <git-common-dir>/gsmr
 and does what follows from that. Create branches with `git`, MRs with `glab`, push with `git`.\n\n\
 Every command accepts --json and then prints exactly one JSON object on stdout: \
 `{\"ok\": true, ...}` or `{\"ok\": false, \"error\": {\"code\", \"message\", \"hint\"}}`.\n\
-Exit codes: 0 success, 1 error, 2 stopped and needs user action (a conflict).\n\n\
+Exit codes: 0 success, 1 error, 2 stopped and needs user action (e.g. a rebase conflict).\n\n\
 Error codes (`error.code`): not_a_repo, dirty_worktree, operation_in_progress, no_operation, \
 branch_not_found, not_tracked, parent_required, parent_not_tracked, cycle, has_children, \
 is_trunk, trunk_unknown, invalid_base, base_lost, branch_in_other_worktree, glab_failed, \
