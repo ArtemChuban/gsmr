@@ -106,7 +106,7 @@ pub fn parent_branch() -> ArgValueCompleter {
 
 #[cfg(test)]
 mod tests {
-    use super::rank;
+    use super::{is_separator, match_level, rank};
 
     fn names() -> Vec<String> {
         [
@@ -153,5 +153,41 @@ mod tests {
     #[test]
     fn no_match_is_empty() {
         assert!(rank(names(), "zzz").is_empty());
+    }
+
+    #[test]
+    fn is_case_insensitive() {
+        assert_eq!(rank(names(), "FIX-X"), ["fix-x"]);
+        assert_eq!(rank(names(), "MAIN"), ["main-fix"]);
+    }
+
+    #[test]
+    fn short_query_matches_prefix_or_segment_only() {
+        // "fx" would be a subsequence of "fix-x", but is too short for fuzzy matching
+        assert!(rank(names(), "fx").is_empty());
+        assert_eq!(rank(names(), "x"), ["fix-x"]);
+        assert_eq!(rank(names(), "auth"), ["feat/CCT-1-auth"]);
+    }
+
+    #[test]
+    fn order_is_stable_within_a_level() {
+        let n = ["b-x", "a-x", "c-x"].map(String::from).to_vec();
+        assert_eq!(rank(n, "x"), ["b-x", "a-x", "c-x"]);
+    }
+
+    #[test]
+    fn unicode_names_do_not_panic() {
+        let n = ["фича-один".to_string(), "ascii".to_string()];
+        assert_eq!(rank(n.to_vec(), "один"), ["фича-один"]);
+        assert!(rank(n.to_vec(), "ЯЯЯ").is_empty());
+    }
+
+    #[test]
+    fn separators_are_recognised() {
+        assert!(is_separator('/') && is_separator('-') && is_separator('_') && is_separator('.'));
+        assert!(!is_separator('a') && !is_separator(' '));
+        assert_eq!(match_level("a.b", "b"), Some(1));
+        assert_eq!(match_level("a_b", "b"), Some(1));
+        assert_eq!(match_level("ab", "b"), None);
     }
 }

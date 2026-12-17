@@ -250,3 +250,128 @@ fn cache_mrs(ctx: &Ctx, mrs: &HashMap<String, Mr>) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(name: &str, status: Status, commits: usize, children: Vec<Node>) -> Node {
+        Node {
+            name: name.into(),
+            parent: "main".into(),
+            base: "0".into(),
+            mr: None,
+            status,
+            commits,
+            current: false,
+            remote: None,
+            children,
+        }
+    }
+
+    fn mr(iid: u32, state: &str, target: &str) -> Mr {
+        serde_json::from_value(json!({
+            "iid": iid, "state": state, "target_branch": target,
+            "draft": true, "detailed_merge_status": "mergeable",
+            "head_pipeline": { "status": "running" }, "web_url": "https://x"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn status_labels_and_serialization() {
+        assert_eq!(Status::Ok.label(), "ok");
+        assert_eq!(Status::NeedsRestack.label(), "needs-restack");
+        assert_eq!(Status::Missing.label(), "missing");
+        assert_eq!(
+            serde_json::to_value(Status::NeedsRestack).unwrap(),
+            "needs-restack"
+        );
+    }
+
+    #[test]
+    fn render_singular_plural_and_status() {
+        let tree = vec![
+            node(
+                "a",
+                Status::Ok,
+                1,
+                vec![node("b", Status::NeedsRestack, 2, vec![])],
+            ),
+            node("gone", Status::Missing, 0, vec![]),
+        ];
+        let mut out = String::new();
+        render(&tree, "", &mut out);
+        assert_eq!(
+            out,
+            "├─ a  1 commit\n│  └─ b  2 commits  needs-restack\n└─ gone  missing\n"
+        );
+    }
+
+    #[test]
+    fn render_marks_current_and_mr_number() {
+        let mut n = node("a", Status::Ok, 0, vec![]);
+        n.current = true;
+        n.mr = Some(12);
+        let mut out = String::new();
+        render(&[n], "", &mut out);
+        assert_eq!(out, "└─ a  !12  0 commits   ← current\n");
+    }
+
+    #[test]
+    fn attach_sets_remote_info_and_mismatch() {
+        let mut tree = vec![node(
+            "a",
+            Status::Ok,
+            1,
+            vec![node("b", Status::Ok, 1, vec![])],
+        )];
+        tree[0].children[0].parent = "a".into();
+        let mut mrs = HashMap::new();
+        mrs.insert("a".to_string(), mr(1, "opened", "main"));
+        mrs.insert("b".to_string(), mr(2, "opened", "main")); // should target `a`
+        attach(&mut tree, &mrs);
+        let ra = tree[0].remote.as_ref().unwrap();
+        assert!(!ra.target_mismatch && ra.draft);
+        assert_eq!(ra.pipeline.as_deref(), Some("running"));
+        assert_eq!(ra.merge_status.as_deref(), Some("mergeable"));
+        let rb = tree[0].children[0].remote.as_ref().unwrap();
+        assert!(rb.target_mismatch);
+        assert_eq!(tree[0].children[0].mr, Some(2));
+
+        let mut out = String::new();
+        render(&tree, "", &mut out);
+        assert!(
+            out.contains("[opened, draft, mergeable, pipeline running]"),
+            "{out}"
+        );
+        assert!(out.contains("target-mismatch (targets main)"), "{out}");
+    }
+
+    #[test]
+    fn merged_mr_is_never_a_mismatch() {
+        let mut tree = vec![node("a", Status::Ok, 1, vec![])];
+        let mut mrs = HashMap::new();
+        mrs.insert("a".to_string(), mr(1, "merged", "other"));
+        attach(&mut tree, &mrs);
+        assert!(!tree[0].remote.as_ref().unwrap().target_mismatch);
+    }
+
+    #[test]
+    fn names_skips_missing_branches() {
+        let tree = vec![node(
+            "a",
+            Status::Ok,
+            1,
+            vec![node(
+                "m",
+                Status::Missing,
+                0,
+                vec![node("c", Status::Ok, 1, vec![])],
+            )],
+        )];
+        let mut out = vec![];
+        names(&tree, &mut out);
+        assert_eq!(out, ["a", "c"]);
+    }
+}

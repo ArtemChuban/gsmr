@@ -223,3 +223,188 @@ impl Store {
         fs::rename(&tmp, self.state_path()).map_err(|e| io_err("cannot replace state", e))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::new(d.path().to_path_buf());
+        (d, s)
+    }
+
+    fn state() -> State {
+        let mut branches = BTreeMap::new();
+        branches.insert(
+            "a".to_string(),
+            Branch {
+                parent: "main".into(),
+                base: "abc".into(),
+                mr: Some(7),
+            },
+        );
+        branches.insert(
+            "b".to_string(),
+            Branch {
+                parent: "a".into(),
+                base: "def".into(),
+                mr: None,
+            },
+        );
+        State {
+            version: VERSION,
+            trunk: "main".into(),
+            remote: "origin".into(),
+            branches,
+        }
+    }
+
+    fn op() -> Op {
+        Op {
+            operation: "restack".into(),
+            original: Some("a".into()),
+            original_sha: "1".into(),
+            current: Some(Current {
+                branch: "b".into(),
+                onto: "a".into(),
+                onto_sha: "2".into(),
+                old_tip: "3".into(),
+            }),
+            queue: vec!["c".into()],
+            rewritten: vec!["x".into()],
+            updated: vec!["y".into()],
+            sync: SyncData {
+                merged: vec![("m".into(), "main".into())],
+                reparented: vec![("b".into(), "main".into())],
+                trunk_updated: true,
+                scope: vec!["b".into()],
+            },
+        }
+    }
+
+    #[test]
+    fn mr_is_omitted_when_none() {
+        let json = serde_json::to_string(&state().branches["b"]).unwrap();
+        assert!(!json.contains("mr"), "{json}");
+        let json = serde_json::to_string(&state().branches["a"]).unwrap();
+        assert!(json.contains("\"mr\":7"), "{json}");
+    }
+
+    #[test]
+    fn save_then_load_roundtrip() {
+        let (_d, s) = store();
+        s.save(&state()).unwrap();
+        // load only needs git when the file is missing
+        let loaded = s.load(&Git::new()).unwrap();
+        assert_eq!(loaded.trunk, "main");
+        assert_eq!(loaded.remote, "origin");
+        assert_eq!(loaded.branches["a"].mr, Some(7));
+        assert_eq!(loaded.branches["b"].parent, "a");
+        // temp file is gone, file ends with a newline
+        let raw = fs::read_to_string(s.state_path()).unwrap();
+        assert!(raw.ends_with('\n'));
+        assert!(!s.dir.join("state.json.tmp").exists());
+    }
+
+    #[test]
+    fn save_overwrites_previous_state() {
+        let (_d, s) = store();
+        let mut st = state();
+        s.save(&st).unwrap();
+        st.branches.remove("b");
+        s.save(&st).unwrap();
+        assert_eq!(s.load(&Git::new()).unwrap().branches.len(), 1);
+    }
+
+    #[test]
+    fn corrupt_state_is_a_state_error() {
+        let (_d, s) = store();
+        fs::create_dir_all(&s.dir).unwrap();
+        fs::write(s.state_path(), "{not json").unwrap();
+        let e = s.load(&Git::new()).unwrap_err();
+        assert_eq!(e.code(), "state_error");
+        assert!(e.to_string().contains("corrupt"), "{e}");
+    }
+
+    #[test]
+    fn unsupported_version_is_rejected() {
+        let (_d, s) = store();
+        let mut st = state();
+        st.version = 99;
+        s.save(&st).unwrap();
+        let e = s.load(&Git::new()).unwrap_err();
+        assert_eq!(e.code(), "state_error");
+        assert!(e.to_string().contains("version 99"), "{e}");
+    }
+
+    #[test]
+    fn op_roundtrip_and_clear() {
+        let (_d, s) = store();
+        assert!(s.load_op().unwrap().is_none());
+        assert_eq!(s.operation(), None);
+        s.save_op(&op()).unwrap();
+        assert_eq!(s.operation().as_deref(), Some("restack"));
+        let o = s.load_op().unwrap().unwrap();
+        assert_eq!(o.queue, ["c"]);
+        assert_eq!(o.current.unwrap().old_tip, "3");
+        assert_eq!(o.sync.merged, [("m".to_string(), "main".to_string())]);
+        assert!(o.sync.trunk_updated);
+        s.clear_op().unwrap();
+        assert!(s.load_op().unwrap().is_none());
+        // clearing twice is fine
+        s.clear_op().unwrap();
+    }
+
+    #[test]
+    fn op_without_sync_section_uses_defaults() {
+        let (_d, s) = store();
+        fs::create_dir_all(&s.dir).unwrap();
+        fs::write(
+            s.op_path(),
+            r#"{"operation":"restack","original":null,"original_sha":"1","current":null,
+                "queue":[],"rewritten":[],"updated":[]}"#,
+        )
+        .unwrap();
+        let o = s.load_op().unwrap().unwrap();
+        assert!(o.original.is_none());
+        assert!(o.sync.merged.is_empty() && !o.sync.trunk_updated);
+    }
+
+    #[test]
+    fn corrupt_op_is_an_error_but_operation_still_reports() {
+        let (_d, s) = store();
+        fs::create_dir_all(&s.dir).unwrap();
+        fs::write(s.op_path(), "garbage").unwrap();
+        assert_eq!(s.load_op().unwrap_err().code(), "state_error");
+        // unparsable op.json: no operation name known
+        assert_eq!(s.operation(), None);
+    }
+
+    #[test]
+    fn operation_without_name_is_unknown() {
+        let (_d, s) = store();
+        fs::create_dir_all(&s.dir).unwrap();
+        fs::write(s.op_path(), "{}").unwrap();
+        assert_eq!(s.operation().as_deref(), Some("unknown"));
+    }
+
+    #[test]
+    fn lock_is_exclusive_and_released_on_drop() {
+        let (_d, s) = store();
+        let l = s.lock().unwrap();
+        let e = s.lock().err().expect("second lock must fail");
+        assert_eq!(e.code(), "state_error");
+        assert!(e.to_string().contains("another gsmr process"), "{e}");
+        drop(l);
+        let _l2 = s.lock().unwrap();
+    }
+
+    #[test]
+    fn lock_creates_missing_dir() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::new(d.path().join("deep").join("er"));
+        let _l = s.lock().unwrap();
+        assert!(d.path().join("deep/er/gsmr/state.lock").exists());
+    }
+}

@@ -296,3 +296,109 @@ fn ensure_not_in_other_worktree(git: &Git, name: &str) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Branch;
+    use std::collections::BTreeMap;
+
+    fn st() -> State {
+        let mut branches = BTreeMap::new();
+        for (n, p) in [("a", "main"), ("b", "a"), ("c", "b"), ("x", "main")] {
+            branches.insert(
+                n.to_string(),
+                Branch {
+                    parent: p.into(),
+                    base: "0".into(),
+                    mr: None,
+                },
+            );
+        }
+        State {
+            version: 1,
+            trunk: "main".into(),
+            remote: "upstream".into(),
+            branches,
+        }
+    }
+
+    fn op(rewritten: &[&str], updated: &[&str]) -> Op {
+        Op {
+            operation: "restack".into(),
+            original: None,
+            original_sha: String::new(),
+            current: None,
+            queue: vec![],
+            rewritten: rewritten.iter().map(|s| s.to_string()).collect(),
+            updated: updated.iter().map(|s| s.to_string()).collect(),
+            sync: Default::default(),
+        }
+    }
+
+    #[test]
+    fn push_command_lists_branches_with_remote() {
+        let s = st();
+        assert_eq!(push_command(&s, &[]), None);
+        assert_eq!(
+            push_command(&s, &["a".into(), "b".into()]).unwrap(),
+            "git push --force-with-lease upstream a b"
+        );
+    }
+
+    #[test]
+    fn remote_trunk_ref_uses_remote_and_trunk() {
+        assert_eq!(remote_trunk_ref(&st()), "refs/remotes/upstream/main");
+    }
+
+    #[test]
+    fn set_base_updates_only_known_branches() {
+        let mut s = st();
+        set_base(&mut s, "a", "deadbeef");
+        assert_eq!(s.branches["a"].base, "deadbeef");
+        set_base(&mut s, "ghost", "x");
+        assert!(!s.branches.contains_key("ghost"));
+    }
+
+    #[test]
+    fn select_scope_all_current_and_errors() {
+        let s = st();
+        assert_eq!(select_scope(&s, true, &None, "restack").unwrap().len(), 4);
+        assert_eq!(
+            select_scope(&s, false, &Some("b".into()), "restack").unwrap(),
+            ["a", "b", "c"]
+        );
+        let e = select_scope(&s, false, &None, "sync").unwrap_err();
+        assert_eq!(e.code(), "git_failed");
+        assert!(e.to_string().contains("gsmr sync --all"), "{e}");
+        let e = select_scope(&s, false, &Some("main".into()), "restack").unwrap_err();
+        assert_eq!(e.code(), "not_tracked");
+    }
+
+    #[test]
+    fn finished_reports_up_to_date() {
+        let o = finished(&st(), &op(&[], &[]));
+        assert_eq!(o.json["status"], "up_to_date");
+        assert!(o.json["push"].is_null());
+        assert!(o.text.contains("nothing to restack"));
+        assert_eq!(o.exit, 0);
+    }
+
+    #[test]
+    fn finished_reports_rewritten_and_updated() {
+        let o = finished(&st(), &op(&["a", "b"], &["c"]));
+        assert_eq!(o.json["status"], "restacked");
+        assert_eq!(o.json["push"], "git push --force-with-lease upstream a b");
+        assert!(o.text.contains("rewritten: a, b"));
+        assert!(o.text.contains("base updated without rewriting: c"));
+        assert!(o.text.contains("push with:"));
+    }
+
+    #[test]
+    fn finished_with_only_updated_has_no_push() {
+        let o = finished(&st(), &op(&[], &["c"]));
+        assert_eq!(o.json["status"], "restacked");
+        assert!(o.json["push"].is_null());
+        assert!(!o.text.contains("push with"));
+    }
+}

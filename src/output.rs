@@ -52,3 +52,40 @@ pub fn render(json_mode: bool, res: Result<Out, Error>) -> i32 {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn out_new_adds_ok_and_merges_fields() {
+        let o = Out::new(json!({ "a": 1, "b": [2] }), "t".into());
+        assert_eq!(o.json, json!({ "ok": true, "a": 1, "b": [2] }));
+        assert_eq!(o.text, "t");
+        assert_eq!(o.exit, 0);
+    }
+
+    #[test]
+    fn out_new_ignores_non_object_fields() {
+        let o = Out::new(json!([1, 2]), String::new());
+        assert_eq!(o.json, json!({ "ok": true }));
+    }
+
+    #[test]
+    fn fields_cannot_override_ok_to_hide_success_wrongly() {
+        // documented behaviour: extra fields are merged after `ok`
+        let o = Out::new(json!({ "ok": false }), String::new());
+        assert_eq!(o.json["ok"], false);
+    }
+
+    #[test]
+    fn render_returns_exit_codes() {
+        let ok = Out::new(json!({}), "hello".into());
+        assert_eq!(render(true, Ok(ok)), 0);
+        let mut stopped = Out::new(json!({}), String::new());
+        stopped.exit = 2;
+        assert_eq!(render(false, Ok(stopped)), 2);
+        assert_eq!(render(true, Err(Error::NotARepo)), 1);
+        assert_eq!(render(false, Err(Error::GitFailed("x".into()))), 1);
+    }
+}

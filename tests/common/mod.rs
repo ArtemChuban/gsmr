@@ -91,6 +91,11 @@ esac
         Upstream(dir)
     }
 
+    /// Path of the fake `glab` script.
+    pub fn glab_path(&self) -> String {
+        self.fake_dir().join("glab").to_string_lossy().to_string()
+    }
+
     fn fake_dir(&self) -> &Path {
         self.fake.as_ref().expect("with_glab").path()
     }
@@ -184,6 +189,48 @@ esac
         let text = String::from_utf8_lossy(&out.stdout);
         let v = serde_json::from_str(&text).unwrap_or_else(|e| panic!("bad json {text:?}: {e}"));
         (out.status.code().unwrap(), v)
+    }
+
+    /// Runs gsmr without --json: (exit code, stdout, stderr).
+    pub fn text(&self, args: &[&str]) -> (i32, String, String) {
+        self.raw(args, &[])
+    }
+
+    /// Like `text` with extra environment variables.
+    pub fn raw(&self, args: &[&str], envs: &[(&str, &str)]) -> (i32, String, String) {
+        let out = Command::new(env!("CARGO_BIN_EXE_gsmr"))
+            .args(args)
+            .current_dir(self.path())
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .envs(self.envs.borrow().iter().map(|(k, v)| (k, v)))
+            .envs(envs.iter().copied())
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    }
+
+    pub fn state_path(&self) -> std::path::PathBuf {
+        self.path().join(".git/gsmr/state.json")
+    }
+
+    pub fn state_json(&self) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(self.state_path()).unwrap()).unwrap()
+    }
+
+    pub fn current_branch(&self) -> String {
+        self.git(&["branch", "--show-current"])
+    }
+
+    pub fn gsmr_code(&self, args: &[&str]) -> i32 {
+        self.gsmr(args).0
     }
 
     pub fn gsmr_ok(&self, args: &[&str]) -> Value {

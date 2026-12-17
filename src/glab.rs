@@ -158,3 +158,59 @@ mod tests {
         assert_eq!(mr.head_pipeline.unwrap().status, "success");
     }
 }
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+
+    #[test]
+    fn minimal_mr_gets_defaults() {
+        let mr = Glab::parse::<Mr>(&[], r#"{"iid":5}"#).unwrap().normalized();
+        assert_eq!(mr.iid, 5);
+        assert_eq!(mr.state, "");
+        assert!(!mr.draft);
+        assert!(mr.head_pipeline.is_none() && mr.web_url.is_none());
+        assert!(mr.detailed_merge_status.is_none());
+        assert_eq!(mr.source_branch, "");
+    }
+
+    #[test]
+    fn missing_iid_is_invalid() {
+        let e = Glab::parse::<Mr>(&["mr", "view"], r#"{"state":"opened"}"#).unwrap_err();
+        assert_eq!(e.code(), "glab_failed");
+        assert!(e.to_string().contains("invalid JSON"), "{e}");
+        assert!(e.to_string().contains("mr view"), "{e}");
+    }
+
+    #[test]
+    fn garbage_is_glab_failed() {
+        let e = Glab::parse::<Mr>(&[], "<html>").unwrap_err();
+        assert_eq!(e.code(), "glab_failed");
+    }
+
+    #[test]
+    fn head_pipeline_wins_over_pipeline() {
+        let t = r#"{"iid":1,"head_pipeline":{"status":"failed"},"pipeline":{"status":"success"}}"#;
+        let mr = Glab::parse::<Mr>(&[], t).unwrap().normalized();
+        assert_eq!(mr.head_pipeline.unwrap().status, "failed");
+    }
+
+    #[test]
+    fn full_fields_are_read() {
+        let t = r#"{"iid":9,"state":"opened","draft":false,"source_branch":"a","target_branch":"main",
+            "detailed_merge_status":"mergeable","web_url":"https://x/9","unknown_field":1}"#;
+        let mr = Glab::parse::<Mr>(&[], t).unwrap().normalized();
+        assert_eq!(mr.target_branch, "main");
+        assert_eq!(mr.detailed_merge_status.as_deref(), Some("mergeable"));
+        assert_eq!(mr.web_url.as_deref(), Some("https://x/9"));
+    }
+
+    #[test]
+    fn serialization_hides_legacy_fields() {
+        let t = r#"{"iid":1,"work_in_progress":true,"pipeline":{"status":"success"}}"#;
+        let mr = Glab::parse::<Mr>(&[], t).unwrap().normalized();
+        let v = serde_json::to_value(&mr).unwrap();
+        assert!(v.get("work_in_progress").is_none() && v.get("pipeline").is_none());
+        assert_eq!(v["draft"], true);
+    }
+}

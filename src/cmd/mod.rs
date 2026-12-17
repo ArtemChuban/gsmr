@@ -52,3 +52,16 @@ impl Ctx {
 pub fn short(sha: &str) -> &str {
     &sha[..sha.len().min(8)]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::short;
+
+    #[test]
+    fn short_truncates_to_eight() {
+        assert_eq!(short("0123456789abcdef"), "01234567");
+        assert_eq!(short("abc"), "abc");
+        assert_eq!(short(""), "");
+        assert_eq!(short("12345678"), "12345678");
+    }
+}
