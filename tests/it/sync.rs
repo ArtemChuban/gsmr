@@ -547,3 +547,65 @@ fn abort_after_sync_conflict_mentions_merged_branches_left_in_git() {
     assert!(r.git(&["branch", "--list", "a"]).contains('a'));
     assert!(r.state_json()["branches"].get("a").is_none());
 }
+
+#[test]
+fn squash_merge_of_multi_commit_parent_with_overlapping_child() {
+    let r = Repo::new().with_glab().with_origin();
+    r.git(&["switch", "-q", "-c", "feat-a"]);
+    r.write_commit("f", "a1\n", "a1");
+    r.write_commit("f", "a1\na2\n", "a2");
+    r.git(&["switch", "-q", "-c", "feat-b"]);
+    r.write_commit("f", "a1\na2\nb\n", "b extends f");
+    r.write_commit("g", "g\n", "b adds g");
+    r.git(&["push", "-q", "origin", "feat-a", "feat-b"]);
+    r.gsmr_ok(&["track", "feat-a", "--parent", "main"]);
+    r.gsmr_ok(&["track", "feat-b", "--parent", "feat-a"]);
+    fake_mr(&r, 101, "merged", "feat-a", "main");
+    fake_mr(&r, 102, "opened", "feat-b", "feat-a");
+    // squash: both a-commits collapse into one with the final content of f
+    let up = r.upstream();
+    up.write_commit("f", "a1\na2\n", "feat-a (squashed)");
+    up.git(&["push", "-q", "origin", "main"]);
+
+    let v = r.gsmr_ok(&["sync"]);
+    assert_eq!(v["status"], "synced");
+    assert_eq!(names(&v["rewritten"]), ["feat-b"]);
+    assert_eq!(r.git(&["rev-list", "--count", "origin/main..feat-b"]), "2");
+    assert_eq!(r.rev("feat-b~2"), r.rev("origin/main"));
+    assert_eq!(r.git(&["show", "feat-b:f"]), "a1\na2\nb");
+}
+
+#[test]
+fn restack_after_squash_merge_without_sync_changes_nothing() {
+    let r = pushed_chain("feat-b");
+    let up = r.upstream();
+    up.write_commit("a", "a\n", "feat-a (squashed)");
+    up.git(&["push", "-q", "origin", "main"]);
+    r.git(&["fetch", "-q", "origin"]);
+    let before = (r.rev("feat-a"), r.rev("feat-b"));
+    let v = r.gsmr_ok(&["restack", "--all"]);
+    assert_eq!(v["status"], "up_to_date");
+    assert_eq!((r.rev("feat-a"), r.rev("feat-b")), before);
+}
+
+#[test]
+fn push_command_uses_the_stored_remote_name() {
+    let r = pushed_chain("feat-b");
+    r.git(&["remote", "rename", "origin", "up"]);
+    let st = r.state_path();
+    let s = std::fs::read_to_string(&st)
+        .unwrap()
+        .replace("\"origin\"", "\"up\"");
+    std::fs::write(&st, s).unwrap();
+    r.git(&["switch", "-q", "feat-a"]);
+    r.git(&[
+        "commit",
+        "-q",
+        "--allow-empty",
+        "--amend",
+        "-m",
+        "a amended",
+    ]);
+    let v = r.gsmr_ok(&["restack"]);
+    assert_eq!(v["push"], "git push --force-with-lease up feat-b");
+}
