@@ -1,0 +1,23 @@
+# Changelog
+
+## 0.1.0
+
+First release.
+
+### Commands
+
+- `track`: start tracking a branch under a parent (the trunk or another tracked branch), or re-parent a tracked one. Without `--parent`, the parent is taken from the target branch of the branch's open merge request. `--base` sets the commit the branch sits on explicitly.
+- `untrack`: stop tracking a branch; the git branch is left alone.
+- `ls`: show the tree of tracked branches with their status (`ok`, `needs-restack`, `missing`). `--all` shows every tree, `--remote` adds merge request state, draft flag, pipeline status and target mismatches from GitLab.
+- `restack`: rebase branches onto their parents with `git rebase --onto`, moving only each branch's own commits. It works on the current stack by default; `--all` covers every tree.
+- `sync`: fetch and find merged branches, either by merge request state or because their commits are already in the trunk. Their children are re-parented, the stack is rebased onto the fresh trunk, merge requests are retargeted, and merged local branches are deleted. Squash merges are handled.
+- `continue` / `abort`: resume or cancel an operation stopped by a conflict.
+- `completions`: shell completion scripts for bash, zsh, fish, elvish and PowerShell. Branch names are matched fuzzily.
+
+### Behavior
+
+- State is stored in `<git-common-dir>/gsmr` and is shared by worktrees.
+- gsmr never creates branches or merge requests and never pushes. After `restack` and `sync` it prints the `git push --force-with-lease` command for the rewritten branches.
+- Every command accepts `--json` and prints one JSON object. Error codes are stable.
+- Exit codes: `0` success, `1` error, `2` stopped on a conflict and needs user action.
+- Only `sync` and `ls --remote` need `glab`. The other commands need just `git`.
