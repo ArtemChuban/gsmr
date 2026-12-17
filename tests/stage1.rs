@@ -58,7 +58,7 @@ fn missing_branch_is_reported() {
 
 #[test]
 fn track_requires_parent_and_tracked_parent() {
-    let r = Repo::new();
+    let r = Repo::new().with_glab();
     r.branch("feat-a", 1);
     r.branch("feat-b", 1);
     assert_eq!(r.gsmr_err(&["track", "feat-b"]), "parent_required");

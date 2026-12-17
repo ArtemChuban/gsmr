@@ -6,10 +6,12 @@ pub mod untrack;
 
 use crate::error::{Error, Result};
 use crate::git::Git;
+use crate::glab::Glab;
 use crate::state::{State, Store};
 
 pub struct Ctx {
     pub git: Git,
+    pub glab: Glab,
     pub store: Store,
 }
 
@@ -19,6 +21,7 @@ impl Ctx {
         let dir = git.common_dir()?.ok_or(Error::NotARepo)?;
         Ok(Ctx {
             git,
+            glab: Glab::new(),
             store: Store::new(dir),
         })
     }

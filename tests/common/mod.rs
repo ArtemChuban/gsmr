@@ -7,6 +7,8 @@ use tempfile::TempDir;
 
 pub struct Repo {
     pub dir: TempDir,
+    envs: std::cell::RefCell<Vec<(String, String)>>,
+    fake: Option<TempDir>,
 }
 
 impl Repo {
@@ -14,10 +16,70 @@ impl Repo {
     pub fn new() -> Repo {
         let repo = Repo {
             dir: tempfile::tempdir().unwrap(),
+            envs: Default::default(),
+            fake: None,
         };
         repo.git(&["init", "-q", "-b", "main"]);
         repo.commit("initial");
         repo
+    }
+
+    /// Installs a fake `glab` (via `GSMR_GLAB`). It serves `list_<source branch>.json`
+    /// for `mr list`, `view_<iid>.json` for `mr view` and logs every call to `calls.log`.
+    pub fn with_glab(mut self) -> Repo {
+        let fake = tempfile::tempdir().unwrap();
+        let script = fake.path().join("glab");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+d="$(dirname "$0")"
+echo "$*" >> "$d/calls.log"
+[ "$1" = mr ] || exit 1
+case "$2" in
+  list)
+    while [ $# -gt 0 ]; do [ "$1" = --source-branch ] && b="$2"; shift; done
+    f="$d/list_$(echo "$b" | tr / _).json"
+    if [ -f "$f" ]; then cat "$f"; else echo '[]'; fi ;;
+  view)
+    f="$d/view_$3.json"
+    if [ -f "$f" ]; then cat "$f"; else echo "404 not found" >&2; exit 1; fi ;;
+  *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        self.envs
+            .borrow_mut()
+            .push(("GSMR_GLAB".into(), script.to_string_lossy().into()));
+        self.fake = Some(fake);
+        self
+    }
+
+    fn fake_dir(&self) -> &Path {
+        self.fake.as_ref().expect("with_glab").path()
+    }
+
+    pub fn fake_mr_list(&self, branch: &str, json: &str) {
+        std::fs::write(
+            self.fake_dir()
+                .join(format!("list_{}.json", branch.replace('/', "_"))),
+            json,
+        )
+        .unwrap();
+    }
+
+    pub fn fake_mr_view(&self, iid: u32, json: &str) {
+        std::fs::write(self.fake_dir().join(format!("view_{iid}.json")), json).unwrap();
+    }
+
+    pub fn glab_calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.fake_dir().join("calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
     }
 
     pub fn path(&self) -> &Path {
@@ -82,6 +144,7 @@ impl Repo {
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@t")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .envs(self.envs.borrow().iter().map(|(k, v)| (k, v)))
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);

@@ -55,10 +55,7 @@ fn restack_after_amend_in_the_middle() {
     assert_ne!(r.rev("feat-b"), old_b);
     assert_eq!(r.git(&["rev-parse", "feat-b~1"]), r.rev("feat-a"));
     assert_eq!(r.git(&["symbolic-ref", "--short", "HEAD"]), "feat-b");
-    assert_eq!(
-        r.gsmr_ok(&["ls"])["tree"][0]["children"][0]["status"],
-        "ok"
-    );
+    assert_eq!(r.gsmr_ok(&["ls"])["tree"][0]["children"][0]["status"], "ok");
     // idempotent
     let again = r.gsmr_ok(&["restack"]);
     assert_eq!(again["status"], "up_to_date");

@@ -3,6 +3,7 @@ mod cmd;
 mod complete;
 mod error;
 mod git;
+mod glab;
 mod graph;
 mod output;
 mod state;
@@ -44,7 +45,7 @@ fn main() {
             base,
         } => cmd::track::run(&ctx, branch, parent, base),
         Command::Untrack { branch } => cmd::untrack::run(&ctx, branch),
-        Command::Ls { all } => cmd::ls::run(&ctx, all),
+        Command::Ls { all, remote } => cmd::ls::run(&ctx, all, remote),
         Command::Restack { all } => cmd::restack::run(&ctx, all),
         Command::Continue => cmd::resume::run_continue(&ctx),
         Command::Abort => cmd::resume::run_abort(&ctx),

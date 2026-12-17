@@ -40,6 +40,8 @@ pub enum Error {
     #[error("branch `{0}` is checked out in another worktree")]
     BranchInOtherWorktree(String),
     #[error("{0}")]
+    GlabFailed(String),
+    #[error("{0}")]
     State(String),
     #[error("{0}")]
     GitFailed(String),
@@ -63,6 +65,7 @@ impl Error {
             Error::NoOperation => "no_operation",
             Error::BaseLost { .. } => "base_lost",
             Error::BranchInOtherWorktree(_) => "branch_in_other_worktree",
+            Error::GlabFailed(_) => "glab_failed",
             Error::State(_) => "state_error",
             Error::GitFailed(_) => "git_failed",
         }
@@ -77,7 +80,7 @@ impl Error {
             }
             Error::BranchNotFound(b) => format!("create it first: `git switch -c {b}`"),
             Error::NotTracked(b) => format!("start tracking it: `gsmr track {b} --parent <parent>`"),
-            Error::ParentRequired(b) => format!("pass the parent explicitly: `gsmr track {b} --parent <parent>`"),
+            Error::ParentRequired(b) => format!("there is no open merge request for it; pass the parent explicitly: `gsmr track {b} --parent <parent>`"),
             Error::ParentNotTracked(p) => format!(
                 "track `{p}` first: `gsmr track {p} --parent <its parent>` (parent must be the trunk or a tracked branch)"
             ),
@@ -97,6 +100,9 @@ impl Error {
             ),
             Error::BranchInOtherWorktree(_) => {
                 "switch that worktree to another branch (or remove it), then retry".into()
+            }
+            Error::GlabFailed(_) => {
+                "check that `glab` is installed and authenticated (`glab auth status`) and that the repository has a GitLab remote".into()
             }
             Error::State(_) | Error::GitFailed(_) => return None,
         })

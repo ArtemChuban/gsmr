@@ -20,10 +20,23 @@ pub fn run(ctx: &Ctx, branch: String, parent: Option<String>, base: Option<Strin
     }
 
     let existing = st.branches.get(&branch).cloned();
+    let mut found_mr = None;
     let parent = match (&parent, &existing) {
         (Some(p), _) => p.clone(),
         (None, Some(e)) => e.parent.clone(),
-        (None, None) => return Err(Error::ParentRequired(branch)),
+        (None, None) => {
+            // no parent given: the target branch of the branch's merge request
+            let mr = ctx
+                .glab
+                .mr_for_branch(&branch)?
+                .ok_or_else(|| Error::ParentRequired(branch.clone()))?;
+            let target = mr.target_branch.clone();
+            if target.is_empty() {
+                return Err(Error::ParentRequired(branch));
+            }
+            found_mr = Some(mr.iid);
+            target
+        }
     };
 
     if parent != st.trunk && !st.branches.contains_key(&parent) {
@@ -64,12 +77,13 @@ pub fn run(ctx: &Ctx, branch: String, parent: Option<String>, base: Option<Strin
         Some(e) if e.parent != parent || e.base != new_base => "updated",
         Some(_) => "unchanged",
     };
+    let mr = found_mr.or(existing.as_ref().and_then(|e| e.mr));
     st.branches.insert(
         branch.clone(),
         Branch {
             parent: parent.clone(),
             base: new_base.clone(),
-            mr: existing.and_then(|e| e.mr),
+            mr,
         },
     );
     ctx.store.save(&st)?;
@@ -89,6 +103,7 @@ pub fn run(ctx: &Ctx, branch: String, parent: Option<String>, base: Option<Strin
             "parent": parent,
             "base": new_base,
             "needs_restack": needs_restack,
+            "mr": mr,
         }),
         text,
     ))

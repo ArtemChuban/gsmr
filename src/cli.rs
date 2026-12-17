@@ -33,6 +33,7 @@ Examples:
   gsmr track feat-b --parent feat-a
   gsmr track feat-b --parent feat-a --base 1a2b3c4   # set the base explicitly
   gsmr track feat-b --parent main                    # re-parent an already tracked branch
+  gsmr track feat-b                                  # parent = target branch of feat-b's open MR (needs glab)
 
 The parent must be the trunk or an already tracked branch. Re-parenting keeps the
 branch's base, so the branch becomes `needs-restack`.")]
@@ -57,11 +58,20 @@ branch's base, so the branch becomes `needs-restack`.")]
     /// Show the tree of tracked branches
     #[command(after_help = "\
 By default shows the tree that contains the current branch (all trees if the
-current branch is not tracked). Status is one of: ok, needs-restack, missing.")]
+current branch is not tracked). Status is one of: ok, needs-restack, missing.
+
+With --remote every branch that has a merge request is looked up with `glab`
+(in parallel; branches without a cached MR are searched by source branch and the
+number is cached). It adds the MR state, draft flag, `detailed_merge_status`,
+head pipeline status and `target-mismatch` (the MR targets a branch other than
+the tracked parent; `gsmr sync` fixes that). In JSON this is the `remote` object.")]
     Ls {
         /// Show all trees
         #[arg(long)]
         all: bool,
+        /// Query GitLab for the state of each merge request
+        #[arg(long)]
+        remote: bool,
     },
     /// Rebase branches onto their parents (default: the stack of the current branch)
     #[command(after_help = "\
