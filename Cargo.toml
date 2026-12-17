@@ -2,6 +2,13 @@
 name = "gsmr"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
+description = "Manage stacks of GitLab merge requests"
+license = "MIT"
+repository = "https://github.com/ArtemChuban/gsmr"
+readme = "README.md"
+keywords = ["gitlab", "git", "stacked-mr", "cli"]
+categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }

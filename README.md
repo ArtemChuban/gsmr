@@ -101,3 +101,7 @@ cargo fmt
 ```
 
 Integration tests build real temporary git repos and use a fake `glab` script.
+
+## License
+
+MIT
