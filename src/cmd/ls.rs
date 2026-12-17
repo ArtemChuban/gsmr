@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::io::IsTerminal;
 
 use serde::Serialize;
 use serde_json::json;
 
 use super::Ctx;
+use crate::cli::ColorMode;
 use crate::error::Result;
 use crate::glab::Mr;
 use crate::graph;
@@ -16,16 +18,6 @@ enum Status {
     Ok,
     NeedsRestack,
     Missing,
-}
-
-impl Status {
-    fn label(self) -> &'static str {
-        match self {
-            Status::Ok => "ok",
-            Status::NeedsRestack => "needs-restack",
-            Status::Missing => "missing",
-        }
-    }
 }
 
 #[derive(Serialize)]
@@ -50,6 +42,8 @@ struct Node {
     status: Status,
     commits: usize,
     current: bool,
+    #[serde(skip)]
+    url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     remote: Option<Remote>,
     children: Vec<Node>,
@@ -93,6 +87,9 @@ fn attach(nodes: &mut [Node], mrs: &HashMap<String, Mr>) {
     for n in nodes {
         if let Some(mr) = mrs.get(&n.name) {
             n.mr = Some(mr.iid);
+            if mr.web_url.is_some() {
+                n.url = mr.web_url.clone();
+            }
             n.remote = Some(Remote {
                 state: mr.state.clone(),
                 draft: mr.draft,
@@ -107,6 +104,18 @@ fn attach(nodes: &mut [Node], mrs: &HashMap<String, Mr>) {
     }
 }
 
+/// MRs found by the remote lookup have no URL yet when `web_url` was absent.
+fn fill_urls(nodes: &mut [Node], project: Option<&str>) {
+    for n in nodes {
+        if n.url.is_none()
+            && let (Some(iid), Some(p)) = (n.mr, project)
+        {
+            n.url = Some(mr_url(p, iid));
+        }
+        fill_urls(&mut n.children, project);
+    }
+}
+
 fn names(nodes: &[Node], out: &mut Vec<String>) {
     for n in nodes {
         if n.status != Status::Missing {
@@ -116,7 +125,13 @@ fn names(nodes: &[Node], out: &mut Vec<String>) {
     }
 }
 
-fn build(ctx: &Ctx, st: &State, name: &str, current: Option<&str>) -> Result<Node> {
+fn build(
+    ctx: &Ctx,
+    st: &State,
+    name: &str,
+    current: Option<&str>,
+    project: Option<&str>,
+) -> Result<Node> {
     let b = &st.branches[name];
     let git = &ctx.git;
     let tip = git.rev_parse(&format!("refs/heads/{name}"))?;
@@ -137,7 +152,7 @@ fn build(ctx: &Ctx, st: &State, name: &str, current: Option<&str>) -> Result<Nod
     };
     let children = graph::children(st, name)
         .iter()
-        .map(|c| build(ctx, st, c, current))
+        .map(|c| build(ctx, st, c, current, project))
         .collect::<Result<_>>()?;
     Ok(Node {
         name: name.to_string(),
@@ -147,68 +162,233 @@ fn build(ctx: &Ctx, st: &State, name: &str, current: Option<&str>) -> Result<Nod
         status,
         commits,
         current: current == Some(name),
+        url: b.mr.zip(project).map(|(iid, p)| mr_url(p, iid)),
         remote: None,
         children,
     })
 }
 
-fn render(nodes: &[Node], prefix: &str, out: &mut String) {
+/// ANSI styling; every method is the identity when disabled.
+struct Style {
+    on: bool,
+}
+
+impl Style {
+    fn auto(mode: ColorMode) -> Style {
+        let on = match mode {
+            ColorMode::Always => true,
+            ColorMode::Never => false,
+            ColorMode::Auto => {
+                std::io::stdout().is_terminal()
+                    && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+                    && std::env::var("TERM").is_ok_and(|t| t != "dumb")
+            }
+        };
+        Style { on }
+    }
+
+    fn paint(&self, code: &str, text: &str) -> String {
+        if self.on {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
+    }
+
+    /// OSC 8 terminal hyperlink; plain text when disabled or without a URL.
+    fn link(&self, url: Option<&str>, text: &str) -> String {
+        match url {
+            Some(url) if self.on => format!("\x1b]8;;{url}\x1b\\{text}\x1b]8;;\x1b\\"),
+            _ => text.to_string(),
+        }
+    }
+}
+
+struct Row {
+    tree: String,
+    name: String,
+    current: bool,
+    mr: Option<(u32, Option<String>)>,
+    commits: String,
+    /// One-cell columns, kept apart so they stay aligned across rows.
+    restack: Option<String>,
+    pipeline: Option<String>,
+    flags: Vec<String>,
+}
+
+fn pipeline_flag(st: &Style, status: &str) -> Option<String> {
+    Some(match status {
+        "success" => st.paint("32", "✓"),
+        "failed" => st.paint("31", "✗"),
+        "running" | "pending" | "created" | "preparing" | "waiting_for_resource" | "scheduled" => {
+            st.paint("33", "●")
+        }
+        "canceled" | "canceling" | "skipped" | "manual" => st.paint("2", "○"),
+        _ => return None,
+    })
+}
+
+fn remote_flags(st: &Style, n: &Node, r: &Remote, flags: &mut Vec<String>) {
+    match r.state.as_str() {
+        "opened" => {}
+        "merged" => flags.push(st.paint("35", "merged")),
+        "closed" => flags.push(st.paint("31", "closed")),
+        other => flags.push(other.to_string()),
+    }
+    if r.draft {
+        flags.push(st.paint("2", "draft"));
+    }
+    match r.merge_status.as_deref() {
+        Some("not_approved") => flags.push(st.paint("33", "approval")),
+        Some("conflict") => flags.push(st.paint("31", "conflicts")),
+        Some("need_rebase") => flags.push(st.paint("33", "rebase")),
+        Some("discussions_not_resolved") => flags.push(st.paint("33", "discussions")),
+        Some("blocked_status") => flags.push(st.paint("33", "blocked")),
+        _ => {}
+    }
+    if r.target_mismatch {
+        flags.push(st.paint(
+            "31",
+            &format!("⚠ targets {} (expected {})", r.target_branch, n.parent),
+        ));
+    }
+}
+
+fn rows(nodes: &[Node], prefix: &str, st: &Style, out: &mut Vec<Row>) {
     for (i, n) in nodes.iter().enumerate() {
         let last = i + 1 == nodes.len();
-        out.push_str(prefix);
-        out.push_str(if last { "└─ " } else { "├─ " });
-        out.push_str(&n.name);
-        if let Some(mr) = n.mr {
-            out.push_str(&format!("  !{mr}"));
-        }
-        if n.status != Status::Missing {
-            out.push_str(&format!(
-                "  {} commit{}",
-                n.commits,
-                if n.commits == 1 { "" } else { "s" }
-            ));
-        }
-        if n.status != Status::Ok {
-            out.push_str(&format!("  {}", n.status.label()));
+        let mut flags = Vec::new();
+        match n.status {
+            Status::Ok | Status::NeedsRestack => {}
+            Status::Missing => flags.push(st.paint("31", "missing")),
         }
         if let Some(r) = &n.remote {
-            out.push_str(&format!("  [{}", r.state));
-            if r.draft {
-                out.push_str(", draft");
-            }
-            if let Some(ms) = &r.merge_status {
-                out.push_str(&format!(", {ms}"));
-            }
-            if let Some(p) = &r.pipeline {
-                out.push_str(&format!(", pipeline {p}"));
-            }
-            out.push(']');
-            if r.target_mismatch {
-                out.push_str(&format!("  target-mismatch (targets {})", r.target_branch));
-            }
+            remote_flags(st, n, r, &mut flags);
         }
         if n.current {
-            out.push_str("   ← current");
+            flags.push(st.paint("2", "← current"));
         }
-        out.push('\n');
-        render(
+        let pipeline = n
+            .remote
+            .as_ref()
+            .and_then(|r| r.pipeline.as_deref())
+            .and_then(|p| pipeline_flag(st, p));
+        out.push(Row {
+            tree: format!("{prefix}{}", if last { "└─ " } else { "├─ " }),
+            name: n.name.clone(),
+            current: n.current,
+            mr: n.mr.map(|m| (m, n.url.clone())),
+            commits: if n.status == Status::Missing {
+                String::new()
+            } else {
+                format!("+{}", n.commits)
+            },
+            restack: (n.status == Status::NeedsRestack).then(|| st.paint("33", "↻")),
+            pipeline,
+            flags,
+        });
+        rows(
             &n.children,
             &format!("{prefix}{}", if last { "   " } else { "│  " }),
+            st,
             out,
         );
     }
 }
 
-pub fn run(ctx: &Ctx, all: bool, remote: bool) -> Result<Out> {
+fn render(nodes: &[Node], st: &Style, out: &mut String) {
+    let mut list = Vec::new();
+    rows(nodes, "", st, &mut list);
+    let width = |s: &str| s.chars().count();
+    let left_w = list
+        .iter()
+        .map(|r| width(&r.tree) + width(&r.name))
+        .max()
+        .unwrap_or(0);
+    let mr_w = list
+        .iter()
+        .filter_map(|r| r.mr.as_ref().map(|(m, _)| width(&format!("!{m}"))))
+        .max()
+        .unwrap_or(0);
+    let commits_w = list.iter().map(|r| width(&r.commits)).max().unwrap_or(0);
+    let has_restack = list.iter().any(|r| r.restack.is_some());
+    let has_pipeline = list.iter().any(|r| r.pipeline.is_some());
+    for r in &list {
+        let name_style = if r.current { "1;32" } else { "1" };
+        let mut line = st.paint("2", &r.tree);
+        line.push_str(&st.paint(name_style, &r.name));
+        line.push_str(&" ".repeat(left_w - width(&r.tree) - width(&r.name)));
+        if mr_w > 0 {
+            line.push_str("  ");
+            let plain =
+                r.mr.as_ref()
+                    .map(|(m, _)| format!("!{m}"))
+                    .unwrap_or_default();
+            if let Some((_, url)) = &r.mr {
+                line.push_str(&st.link(url.as_deref(), &st.paint("36", &plain)));
+            }
+            line.push_str(&" ".repeat(mr_w - width(&plain)));
+        }
+        line.push_str("  ");
+        line.push_str(&" ".repeat(commits_w - width(&r.commits)));
+        line.push_str(&st.paint("2", &r.commits));
+        for (on, cell) in [(has_restack, &r.restack), (has_pipeline, &r.pipeline)] {
+            if on {
+                line.push_str("  ");
+                line.push_str(cell.as_deref().unwrap_or(" "));
+            }
+        }
+        for f in &r.flags {
+            line.push_str("  ");
+            line.push_str(f);
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+}
+
+/// `https://host/group/project` of an `origin` URL (ssh or http), if recognizable.
+fn project_url(origin: &str) -> Option<String> {
+    let o = origin.trim().trim_end_matches('/');
+    let o = o.strip_suffix(".git").unwrap_or(o);
+    let (host, path) = if let Some(rest) = o
+        .strip_prefix("https://")
+        .or_else(|| o.strip_prefix("http://"))
+        .or_else(|| o.strip_prefix("ssh://"))
+    {
+        let rest = rest.split_once('@').map_or(rest, |(_, r)| r);
+        let (host, path) = rest.split_once('/')?;
+        let host = if o.starts_with("ssh://") {
+            host.split(':').next()?
+        } else {
+            host
+        };
+        (host, path)
+    } else {
+        let rest = o.split_once('@').map_or(o, |(_, r)| r);
+        rest.split_once(':')?
+    };
+    if host.is_empty() || path.is_empty() {
+        return None;
+    }
+    Some(format!("https://{host}/{}", path.trim_start_matches('/')))
+}
+
+fn mr_url(project: &str, iid: u32) -> String {
+    format!("{project}/-/merge_requests/{iid}")
+}
+
+pub fn run(ctx: &Ctx, all: bool, remote: bool, color: ColorMode) -> Result<Out> {
     let st = ctx.load()?;
     let current = ctx.git.current_branch()?;
     let roots = match current.as_deref().and_then(|c| graph::root_of(&st, c)) {
         Some(root) if !all => vec![root],
         _ => graph::children(&st, &st.trunk),
     };
+    let project = ctx.git.origin_url()?.and_then(|u| project_url(&u));
     let mut tree = roots
         .iter()
-        .map(|r| build(ctx, &st, r, current.as_deref()))
+        .map(|r| build(ctx, &st, r, current.as_deref(), project.as_deref()))
         .collect::<Result<Vec<_>>>()?;
 
     if remote {
@@ -216,11 +396,12 @@ pub fn run(ctx: &Ctx, all: bool, remote: bool) -> Result<Out> {
         names(&tree, &mut listed);
         let mrs = fetch_remote(ctx, &st, &listed)?;
         attach(&mut tree, &mrs);
+        fill_urls(&mut tree, project.as_deref());
         cache_mrs(ctx, &mrs)?;
     }
 
     let mut text = format!("{}\n", st.trunk);
-    render(&tree, "", &mut text);
+    render(&tree, &Style::auto(color), &mut text);
     if tree.is_empty() {
         text.push_str(
             "(no tracked branches; start with `gsmr track <branch> --parent <parent>`)\n",
@@ -264,6 +445,7 @@ mod tests {
             status,
             commits,
             current: false,
+            url: None,
             remote: None,
             children,
         }
@@ -279,43 +461,78 @@ mod tests {
     }
 
     #[test]
-    fn status_labels_and_serialization() {
-        assert_eq!(Status::Ok.label(), "ok");
-        assert_eq!(Status::NeedsRestack.label(), "needs-restack");
-        assert_eq!(Status::Missing.label(), "missing");
+    fn status_serialization() {
         assert_eq!(
             serde_json::to_value(Status::NeedsRestack).unwrap(),
             "needs-restack"
         );
     }
 
+    const PLAIN: Style = Style { on: false };
+
+    fn rendered(tree: &[Node], st: &Style) -> String {
+        let mut out = String::new();
+        render(tree, st, &mut out);
+        out
+    }
+
     #[test]
-    fn render_singular_plural_and_status() {
+    fn render_aligns_columns_and_marks_status() {
         let tree = vec![
             node(
                 "a",
                 Status::Ok,
                 1,
-                vec![node("b", Status::NeedsRestack, 2, vec![])],
+                vec![node("bb", Status::NeedsRestack, 12, vec![])],
             ),
             node("gone", Status::Missing, 0, vec![]),
         ];
-        let mut out = String::new();
-        render(&tree, "", &mut out);
         assert_eq!(
-            out,
-            "├─ a  1 commit\n│  └─ b  2 commits  needs-restack\n└─ gone  missing\n"
+            rendered(&tree, &PLAIN),
+            "├─ a       +1\n│  └─ bb  +12  ↻\n└─ gone           missing\n"
         );
     }
 
     #[test]
-    fn render_marks_current_and_mr_number() {
+    fn render_marks_current_and_links_mr_number() {
         let mut n = node("a", Status::Ok, 0, vec![]);
         n.current = true;
         n.mr = Some(12);
-        let mut out = String::new();
-        render(&[n], "", &mut out);
-        assert_eq!(out, "└─ a  !12  0 commits   ← current\n");
+        n.url = Some("https://h/p/-/merge_requests/12".into());
+        assert_eq!(rendered(&[n], &PLAIN), "└─ a  !12  +0  ← current\n");
+    }
+
+    #[test]
+    fn color_styles_name_and_hyperlinks_mr() {
+        let mut n = node("a", Status::NeedsRestack, 3, vec![]);
+        n.mr = Some(7);
+        n.url = Some("https://h/p/-/merge_requests/7".into());
+        let out = rendered(&[n], &Style { on: true });
+        assert!(out.contains("\x1b[1ma\x1b[0m"), "{out:?}");
+        assert!(
+            out.contains(
+                "\x1b]8;;https://h/p/-/merge_requests/7\x1b\\\x1b[36m!7\x1b[0m\x1b]8;;\x1b\\"
+            ),
+            "{out:?}"
+        );
+        assert!(out.contains("\x1b[33m↻\x1b[0m"), "{out:?}");
+    }
+
+    #[test]
+    fn project_url_from_origin_forms() {
+        for o in [
+            "git@gitlab.com:grp/sub/proj.git",
+            "https://gitlab.com/grp/sub/proj.git",
+            "https://user:tok@gitlab.com/grp/sub/proj",
+            "ssh://git@gitlab.com:2222/grp/sub/proj.git",
+        ] {
+            assert_eq!(
+                project_url(o).as_deref(),
+                Some("https://gitlab.com/grp/sub/proj"),
+                "{o}"
+            );
+        }
+        assert_eq!(project_url("/local/path"), None);
     }
 
     #[test]
@@ -339,13 +556,13 @@ mod tests {
         assert!(rb.target_mismatch);
         assert_eq!(tree[0].children[0].mr, Some(2));
 
-        let mut out = String::new();
-        render(&tree, "", &mut out);
+        let out = rendered(&tree, &PLAIN);
+        assert!(out.contains("●  draft"), "{out}");
         assert!(
-            out.contains("[opened, draft, mergeable, pipeline running]"),
+            !out.contains("opened") && !out.contains("mergeable"),
             "{out}"
         );
-        assert!(out.contains("target-mismatch (targets main)"), "{out}");
+        assert!(out.contains("⚠ targets main (expected a)"), "{out}");
     }
 
     #[test]

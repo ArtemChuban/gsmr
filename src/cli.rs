@@ -72,6 +72,9 @@ the tracked parent; `gsmr sync` fixes that). In JSON this is the `remote` object
         /// Query GitLab for the state of each merge request
         #[arg(long)]
         remote: bool,
+        /// Colorize the output (default: only on a terminal; honors NO_COLOR)
+        #[arg(long, value_enum, default_value_t = ColorMode::Auto)]
+        color: ColorMode,
     },
     /// Rebase branches onto their parents (default: the stack of the current branch)
     #[command(after_help = "\
@@ -127,4 +130,11 @@ The script calls `gsmr` on every <TAB>, so the binary must be in $PATH.")]
         /// Target shell
         shell: Shell,
     },
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, PartialEq, Debug)]
+pub enum ColorMode {
+    Auto,
+    Always,
+    Never,
 }

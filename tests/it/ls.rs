@@ -39,7 +39,7 @@ fn ls_reports_missing_branch() {
     assert_eq!(v["tree"][0]["children"][0]["status"], "missing");
     assert_eq!(v["tree"][0]["children"][0]["commits"], 0);
     let (_, out, _) = r.text(&["ls"]);
-    assert!(out.contains("feat-b  missing"), "{out}");
+    assert!(out.contains("feat-b      missing"), "{out}");
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn ls_marks_needs_restack_in_text() {
     r.git(&["switch", "-q", "feat-a"]);
     r.amend("changed");
     let (_, out, _) = r.text(&["ls"]);
-    assert!(out.contains("feat-b  1 commit  needs-restack"), "{out}");
+    assert!(out.contains("feat-b  +1  ↻"), "{out}");
     let v = r.gsmr_ok(&["ls"]);
     assert_eq!(v["tree"][0]["children"][0]["status"], "needs-restack");
     assert_eq!(v["tree"][0]["status"], "ok");
@@ -118,11 +118,12 @@ fn ls_remote_text_flags_draft_and_pipeline() {
     let (code, out, _) = r.text(&["ls", "--remote"]);
     assert_eq!(code, 0);
     assert!(out.contains("!5"), "{out}");
+    assert!(out.contains("●  draft"), "{out}");
     assert!(
-        out.contains("[opened, draft, ci_still_running, pipeline running]"),
+        !out.contains("opened") && !out.contains("ci_still_running"),
         "{out}"
     );
-    assert!(!out.contains("target-mismatch"), "{out}");
+    assert!(!out.contains('⚠'), "{out}");
 }
 
 #[test]
@@ -175,7 +176,7 @@ fn text_output_renders_tree() {
         .unwrap();
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(
-        s.contains("main\n└─ feat-a  2 commits\n   └─ feat-b  1 commit   ← current"),
+        s.contains("main\n└─ feat-a     +2\n   └─ feat-b  +1  ← current"),
         "{s}"
     );
 }

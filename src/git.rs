@@ -121,6 +121,11 @@ impl Git {
             .map(|(r, b)| (r.to_string(), b.to_string())))
     }
 
+    /// URL of the `origin` remote, if any.
+    pub fn origin_url(&self) -> Result<Option<String>> {
+        self.try_run(&["remote", "get-url", "origin"])
+    }
+
     /// True while a rebase is stopped (merge or apply backend).
     pub fn rebase_in_progress(&self) -> Result<bool> {
         for dir in ["rebase-merge", "rebase-apply"] {
