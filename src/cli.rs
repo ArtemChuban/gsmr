@@ -67,7 +67,7 @@ head pipeline status and `target-mismatch` (the MR targets a branch other than
 the tracked parent; `gsmr sync` fixes that). In JSON this is the `remote` object.")]
     Ls {
         /// Show all trees
-        #[arg(long)]
+        #[arg(short, long)]
         all: bool,
         /// Query GitLab for the state of each merge request
         #[arg(long)]
@@ -85,7 +85,7 @@ gsmr stops with exit code 2 and prints the files and the next step; resolve them
 rewritten branches with the `push` command from the output.")]
     Restack {
         /// Restack every tracked tree, not only the current stack
-        #[arg(long)]
+        #[arg(short, long)]
         all: bool,
     },
     /// Continue an operation stopped by a conflict

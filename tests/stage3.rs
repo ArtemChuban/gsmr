@@ -116,3 +116,11 @@ fn ls_without_remote_never_calls_glab() {
     r.gsmr_ok(&["ls"]);
     assert!(r.glab_calls().is_empty());
 }
+
+#[test]
+fn all_has_short_flag() {
+    let r = stack();
+    r.gsmr_ok(&["track", "feat-a", "--parent", "main"]);
+    assert_eq!(r.gsmr_ok(&["ls", "-a"]), r.gsmr_ok(&["ls", "--all"]));
+    r.gsmr_ok(&["restack", "-a"]);
+}
