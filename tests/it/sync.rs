@@ -649,3 +649,15 @@ fn sync_ignores_remote_head_that_was_not_fetched() {
     assert_eq!(v["trunk_changed"], Value::Null);
     assert_eq!(r.state_json()["trunk"], "main");
 }
+
+#[test]
+fn sync_push_pushes_rewritten_branches() {
+    let r = chain3("c");
+    upstream_advance(&r, "u1");
+    let v = r.gsmr_ok(&["sync", "--push"]);
+    assert_eq!(names(&v["pushed"]), ["a", "b", "c"]);
+    assert!(v["push"].is_null());
+    for b in ["a", "b", "c"] {
+        assert_eq!(r.rev(&format!("origin/{b}")), r.rev(b), "{b}");
+    }
+}

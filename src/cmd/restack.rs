@@ -76,18 +76,27 @@ pub fn drive(ctx: &Ctx, st: &mut State, op: &mut Op) -> Result<Out> {
     }
 }
 
+/// Pushes the rewritten branches if `--push` was given. Returns whether it pushed.
+pub fn push_rewritten(ctx: &Ctx, st: &State, op: &Op) -> Result<bool> {
+    if !op.push || op.rewritten.is_empty() {
+        return Ok(false);
+    }
+    let mut args = vec!["push", "--force-with-lease", st.remote.as_str()];
+    args.extend(op.rewritten.iter().map(String::as_str));
+    ctx.git.run(&args).map_err(|e| {
+        Error::GitFailed(format!(
+            "branches were rewritten, but the push failed ({e}); retry with: {}",
+            push_command(st, &op.rewritten).unwrap_or_default()
+        ))
+    })?;
+    Ok(true)
+}
+
 fn finish_restack(ctx: &Ctx, st: &State, op: &Op) -> Result<Out> {
     let mut out = finished(st, op);
-    if op.push && !op.rewritten.is_empty() {
-        let mut args = vec!["push", "--force-with-lease", st.remote.as_str()];
-        args.extend(op.rewritten.iter().map(String::as_str));
-        ctx.git.run(&args).map_err(|e| {
-            Error::GitFailed(format!(
-                "branches were restacked, but the push failed ({e}); retry with: {}",
-                push_command(st, &op.rewritten).unwrap_or_default()
-            ))
-        })?;
+    if push_rewritten(ctx, st, op)? {
         out.json["pushed"] = json!(op.rewritten);
+        out.json["push"] = Value::Null;
         if let Some(i) = out.text.rfind("push with: ") {
             out.text.truncate(i);
         }
@@ -160,6 +169,7 @@ pub fn finished(st: &State, op: &Op) -> Out {
             "rewritten": op.rewritten,
             "updated": op.updated,
             "push": push,
+            "pushed": [],
         }),
         text,
     )

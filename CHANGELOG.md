@@ -4,7 +4,7 @@
 
 ### Added
 
-- `restack --push`: push the rewritten branches with `git push --force-with-lease` once the restack is done, including after `gsmr continue`. The branches are listed in `pushed` in `--json` output.
+- `restack --push` and `sync --push`: push the rewritten branches with `git push --force-with-lease` once the operation is done, including after `gsmr continue`. The branches are listed in `pushed` in `--json` output.
 
 ## 0.1.1
 

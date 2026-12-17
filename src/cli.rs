@@ -117,6 +117,7 @@ gsmr run `git push --force-with-lease` for them (also after `gsmr continue`).")]
 Examples:
   gsmr sync          # the stack of the current branch
   gsmr sync --all    # every tracked tree
+  gsmr sync --push   # sync, then push the rewritten branches
 
 Steps: `git fetch`; find merged branches (merge request state `merged`, or, without
 an MR, a branch whose commits are already in `<remote>/<trunk>`); re-parent their
@@ -124,11 +125,15 @@ children onto the merged branch's parent; rebase the stack onto `<remote>/<trunk
 retarget MRs whose target branch differs from the tracked parent (`glab mr update`);
 delete merged local branches and untrack them (if one was checked out, switch to its
 parent). Conflicts stop with exit code 2: `gsmr continue` / `gsmr abort`, as for restack.
-Nothing is pushed: push the branches listed in `push` yourself. Needs `glab`.")]
+Nothing is pushed unless you pass --push; otherwise push the branches listed in `push`
+yourself. Needs `glab`.")]
     Sync {
         /// Sync every tracked tree, not only the current stack
         #[arg(short, long)]
         all: bool,
+        /// Push the rewritten branches with `--force-with-lease` when done
+        #[arg(short, long)]
+        push: bool,
     },
     /// Continue an operation stopped by a conflict
     #[command(after_help = "Resolve the conflicts and `git add` the files first.")]

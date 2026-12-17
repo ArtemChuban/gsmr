@@ -3,13 +3,13 @@ use std::collections::HashSet;
 use serde_json::json;
 
 use super::Ctx;
-use super::restack::{drive, push_command, remote_trunk_ref, select_scope};
+use super::restack::{drive, push_command, push_rewritten, remote_trunk_ref, select_scope};
 use crate::error::{Error, Result};
 use crate::glab::Mr;
 use crate::output::Out;
 use crate::state::{Op, State, SyncData};
 
-pub fn run(ctx: &Ctx, all: bool) -> Result<Out> {
+pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
     ctx.require_idle_and_clean()?;
     let _lock = ctx.store.lock()?;
     let mut st = ctx.load()?;
@@ -107,7 +107,7 @@ pub fn run(ctx: &Ctx, all: bool) -> Result<Out> {
         queue,
         rewritten: vec![],
         updated: vec![],
-        push: false,
+        push,
     };
     drive(ctx, &mut st, &mut op)
 }
@@ -235,7 +235,8 @@ pub fn finish(ctx: &Ctx, st: &mut State, op: &Op) -> Result<Out> {
     }
     ctx.store.save(st)?;
 
-    let push = push_command(st, &op.rewritten);
+    let pushed = push_rewritten(ctx, st, op)?;
+    let push = push_command(st, &op.rewritten).filter(|_| !pushed);
     let merged: Vec<&String> = op.sync.merged.iter().map(|(b, _)| b).collect();
     let changed = op.sync.trunk_updated
         || op.sync.trunk_changed.is_some()
@@ -279,7 +280,9 @@ pub fn finish(ctx: &Ctx, st: &mut State, op: &Op) -> Result<Out> {
     for w in &warnings {
         lines.push(format!("warning: {w}"));
     }
-    if let Some(p) = &push {
+    if pushed {
+        lines.push(format!("pushed: {}", op.rewritten.join(", ")));
+    } else if let Some(p) = &push {
         lines.push(format!("push with: {p}"));
     }
 
@@ -309,6 +312,7 @@ pub fn finish(ctx: &Ctx, st: &mut State, op: &Op) -> Result<Out> {
                 .collect::<Vec<_>>(),
             "warnings": warnings,
             "push": push,
+            "pushed": if pushed { json!(op.rewritten) } else { json!([]) },
         }),
         lines.join("\n"),
     ))
