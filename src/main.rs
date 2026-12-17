@@ -1,16 +1,18 @@
 mod cli;
 mod cmd;
+mod complete;
 mod error;
 mod git;
 mod graph;
 mod output;
 mod state;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 
 use cli::{Cli, Command};
 
 fn main() {
+    clap_complete::CompleteEnv::with_factory(Cli::command).complete();
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {
@@ -19,6 +21,22 @@ fn main() {
             std::process::exit(if e.use_stderr() { 1 } else { 0 });
         }
     };
+    if let Command::Completions { shell } = cli.command {
+        let shells = clap_complete::env::Shells::builtins();
+        let completer = shells.completer(&shell.to_string()).expect("builtin shell");
+        let written = completer.write_registration(
+            "COMPLETE",
+            "gsmr",
+            "gsmr",
+            "gsmr",
+            &mut std::io::stdout(),
+        );
+        if let Err(e) = written {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let res = cmd::Ctx::open().and_then(|ctx| match cli.command {
         Command::Track {
             branch,
@@ -27,6 +45,7 @@ fn main() {
         } => cmd::track::run(&ctx, branch, parent, base),
         Command::Untrack { branch } => cmd::untrack::run(&ctx, branch),
         Command::Log { all } => cmd::log::run(&ctx, all),
+        Command::Completions { .. } => unreachable!(),
     });
     std::process::exit(output::render(cli.json, res));
 }

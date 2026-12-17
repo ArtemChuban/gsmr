@@ -199,3 +199,54 @@ fn text_output_renders_tree() {
         "{s}"
     );
 }
+
+#[test]
+fn completions_work_outside_a_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_gsmr"))
+        .args(["completions", "bash"])
+        .current_dir(dir.path())
+        .env("GIT_CEILING_DIRECTORIES", dir.path().parent().unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        s.contains("_clap_complete_gsmr") && s.contains("COMPLETE"),
+        "{s}"
+    );
+}
+
+fn complete(r: &Repo, words: &[&str]) -> Vec<String> {
+    // protocol of clap_complete's bash registration: COMPLETE=bash, _CLAP_COMPLETE_INDEX, args after `--`
+    let mut args = vec!["--".to_string(), "gsmr".to_string()];
+    args.extend(words.iter().map(|w| w.to_string()));
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_gsmr"))
+        .args(&args)
+        .current_dir(r.path())
+        .env("COMPLETE", "bash")
+        .env("_CLAP_COMPLETE_INDEX", words.len().to_string())
+        .env("_CLAP_IFS", "\n")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.starts_with('-'))
+        .map(String::from)
+        .collect()
+}
+
+#[test]
+fn completes_branch_names() {
+    let r = Repo::new();
+    r.branch("feat-a", 1);
+    r.branch("feat-b", 1);
+    r.branch("other", 1);
+    r.gsmr_ok(&["track", "feat-a", "--parent", "main"]);
+    assert_eq!(complete(&r, &["track", "f"]), ["feat-a", "feat-b"]);
+    assert_eq!(complete(&r, &["untrack", ""]), ["feat-a"]);
+    assert_eq!(
+        complete(&r, &["track", "feat-b", "--parent", ""]),
+        ["main", "feat-a"]
+    );
+}

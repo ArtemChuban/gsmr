@@ -1,4 +1,7 @@
 use clap::{Parser, Subcommand};
+use clap_complete::Shell;
+
+use crate::complete;
 
 #[derive(Parser)]
 #[command(
@@ -35,9 +38,10 @@ The parent must be the trunk or an already tracked branch. Re-parenting keeps th
 branch's base, so the branch becomes `needs-restack`.")]
     Track {
         /// Branch to track
+        #[arg(add = complete::git_branch())]
         branch: String,
         /// Parent branch (the trunk or a tracked branch)
-        #[arg(long)]
+        #[arg(long, add = complete::parent_branch())]
         parent: Option<String>,
         /// Commit of the parent the branch currently sits on (default: fork point)
         #[arg(long)]
@@ -47,6 +51,7 @@ branch's base, so the branch becomes `needs-restack`.")]
     #[command(after_help = "Refuses if the branch has children (error `has_children`).")]
     Untrack {
         /// Branch to untrack
+        #[arg(add = complete::tracked_branch())]
         branch: String,
     },
     /// Show the tree of tracked branches
@@ -57,5 +62,18 @@ current branch is not tracked). Status is one of: ok, needs-restack, missing.")]
         /// Show all trees
         #[arg(long)]
         all: bool,
+    },
+    /// Print a shell completion script (completes commands, flags and branch names)
+    #[command(after_help = "\
+Examples:
+  gsmr completions bash > ~/.local/share/bash-completion/completions/gsmr
+  gsmr completions zsh  > ~/.zfunc/_gsmr          # ~/.zfunc must be in $fpath
+  gsmr completions fish > ~/.config/fish/completions/gsmr.fish
+  source <(gsmr completions bash)                 # current session only
+
+The script calls `gsmr` on every <TAB>, so the binary must be in $PATH.")]
+    Completions {
+        /// Target shell
+        shell: Shell,
     },
 }
