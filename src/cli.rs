@@ -13,7 +13,18 @@ gsmr stores which branch sits on top of which (locally, in <git-common-dir>/gsmr
 and does what follows from that. Create branches with `git`, MRs with `glab`, push with `git`.\n\n\
 Every command accepts --json and then prints exactly one JSON object on stdout: \
 `{\"ok\": true, ...}` or `{\"ok\": false, \"error\": {\"code\", \"message\", \"hint\"}}`.\n\
-Exit codes: 0 success, 1 error, 2 stopped and needs user action."
+Exit codes: 0 success, 1 error, 2 stopped and needs user action (a conflict).\n\n\
+Error codes (`error.code`): not_a_repo, dirty_worktree, operation_in_progress, no_operation, \
+branch_not_found, not_tracked, parent_required, parent_not_tracked, cycle, has_children, \
+is_trunk, trunk_unknown, invalid_base, base_lost, branch_in_other_worktree, glab_failed, \
+state_error, git_failed.",
+    after_help = "\
+Typical flow:
+  git switch -c feat-a && git commit ... && gsmr track feat-a --parent main
+  git switch -c feat-b && git commit ... && gsmr track feat-b --parent feat-a
+  gsmr ls                  # look at the stack
+  gsmr restack             # after amending feat-a
+  gsmr sync                # after feat-a was merged"
 )]
 pub struct Cli {
     /// Print a single JSON object instead of human-readable text
@@ -57,6 +68,11 @@ branch's base, so the branch becomes `needs-restack`.")]
     },
     /// Show the tree of tracked branches
     #[command(after_help = "\
+Examples:
+  gsmr ls                    # the tree of the current branch
+  gsmr ls --all              # every tree
+  gsmr ls --remote --json    # with MR state, pipeline and target-mismatch
+
 By default shows the tree that contains the current branch (all trees if the
 current branch is not tracked). Status is one of: ok, needs-restack, missing.
 
