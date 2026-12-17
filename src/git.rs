@@ -1,0 +1,120 @@
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+use crate::error::{Error, Result};
+
+/// Thin wrapper over the `git` binary (overridable with `GSMR_GIT`).
+pub struct Git {
+    bin: OsString,
+}
+
+impl Git {
+    pub fn new() -> Git {
+        Git {
+            bin: std::env::var_os("GSMR_GIT").unwrap_or_else(|| "git".into()),
+        }
+    }
+
+    pub fn output(&self, args: &[&str]) -> Result<Output> {
+        Command::new(&self.bin)
+            .args(args)
+            .env("LC_ALL", "C")
+            .output()
+            .map_err(|e| Error::GitFailed(format!("cannot run git: {e}")))
+    }
+
+    /// Trimmed stdout; any non-zero exit is an error.
+    pub fn run(&self, args: &[&str]) -> Result<String> {
+        let out = self.output(args)?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        } else {
+            Err(Error::GitFailed(format!(
+                "git {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )))
+        }
+    }
+
+    /// Trimmed stdout, or `None` on non-zero exit.
+    pub fn try_run(&self, args: &[&str]) -> Result<Option<String>> {
+        let out = self.output(args)?;
+        Ok(out
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()))
+    }
+
+    pub fn succeeds(&self, args: &[&str]) -> Result<bool> {
+        Ok(self.output(args)?.status.success())
+    }
+
+    /// `<git-common-dir>`, shared between worktrees. `None` outside a repository.
+    pub fn common_dir(&self) -> Result<Option<PathBuf>> {
+        Ok(self
+            .try_run(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?
+            .map(PathBuf::from))
+    }
+
+    /// Commit a ref points to, if it exists.
+    pub fn rev_parse(&self, rev: &str) -> Result<Option<String>> {
+        self.try_run(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{rev}^{{commit}}"),
+        ])
+    }
+
+    pub fn ref_exists(&self, full_ref: &str) -> Result<bool> {
+        self.succeeds(&["show-ref", "--verify", "--quiet", full_ref])
+    }
+
+    pub fn current_branch(&self) -> Result<Option<String>> {
+        self.try_run(&["symbolic-ref", "--short", "--quiet", "HEAD"])
+    }
+
+    /// Uncommitted changes to tracked files (untracked files do not count).
+    pub fn is_dirty(&self) -> Result<bool> {
+        Ok(!self
+            .run(&["status", "--porcelain", "--untracked-files=no"])?
+            .is_empty())
+    }
+
+    pub fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool> {
+        self.succeeds(&["merge-base", "--is-ancestor", ancestor, descendant])
+    }
+
+    pub fn fork_point(&self, parent: &str, branch: &str) -> Result<Option<String>> {
+        self.try_run(&["merge-base", "--fork-point", parent, branch])
+    }
+
+    pub fn merge_base(&self, a: &str, b: &str) -> Result<Option<String>> {
+        self.try_run(&["merge-base", a, b])
+    }
+
+    /// Number of commits in `base..tip`.
+    pub fn count_commits(&self, base: &str, tip: &str) -> Result<usize> {
+        let n = self.run(&["rev-list", "--count", &format!("{base}..{tip}")])?;
+        n.parse()
+            .map_err(|_| Error::GitFailed(format!("unexpected rev-list output: {n}")))
+    }
+
+    /// `(remote, trunk)` from `refs/remotes/*/HEAD`, if set.
+    pub fn remote_head(&self) -> Result<Option<(String, String)>> {
+        let Some(head) = self.try_run(&[
+            "symbolic-ref",
+            "--short",
+            "--quiet",
+            "refs/remotes/origin/HEAD",
+        ])?
+        else {
+            return Ok(None);
+        };
+        Ok(head
+            .split_once('/')
+            .map(|(r, b)| (r.to_string(), b.to_string())))
+    }
+}
