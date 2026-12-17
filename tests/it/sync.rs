@@ -609,3 +609,43 @@ fn push_command_uses_the_stored_remote_name() {
     let v = r.gsmr_ok(&["restack"]);
     assert_eq!(v["push"], "git push --force-with-lease up feat-b");
 }
+
+#[test]
+fn sync_follows_a_renamed_default_branch() {
+    let r = pushed_chain("feat-b");
+    // the default branch was renamed on the remote: main -> develop
+    r.git(&["push", "-q", "origin", "main:develop"]);
+    r.git(&["fetch", "-q", "origin"]);
+    r.git(&["remote", "set-head", "origin", "develop"]);
+    fake_mr(&r, 101, "opened", "feat-a", "develop");
+    fake_mr(&r, 102, "opened", "feat-b", "feat-a");
+
+    let v = r.gsmr_ok(&["sync"]);
+    assert_eq!(v["status"], "synced");
+    assert_eq!(v["trunk_changed"]["from"], "main");
+    assert_eq!(v["trunk_changed"]["to"], "develop");
+    assert_eq!(r.state_json()["trunk"], "develop");
+    assert_eq!(r.state_json()["branches"]["feat-a"]["parent"], "develop");
+    assert_eq!(r.state_json()["branches"]["feat-b"]["parent"], "feat-a");
+
+    let (_, text, _) = r.text(&["ls"]);
+    assert!(text.contains("feat-a"), "{text}");
+    // second run: nothing left to follow
+    let again = r.gsmr_ok(&["sync"]);
+    assert_eq!(again["trunk_changed"], Value::Null);
+    assert_eq!(again["status"], "up_to_date");
+}
+
+#[test]
+fn sync_ignores_remote_head_that_was_not_fetched() {
+    let r = pushed_chain("feat-b");
+    // origin/HEAD points to a branch that does not exist on the remote
+    r.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/gone",
+    ]);
+    let v = r.gsmr_ok(&["sync"]);
+    assert_eq!(v["trunk_changed"], Value::Null);
+    assert_eq!(r.state_json()["trunk"], "main");
+}

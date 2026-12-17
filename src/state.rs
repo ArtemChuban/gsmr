@@ -86,6 +86,9 @@ pub struct SyncData {
     /// The local trunk branch was fast-forwarded to the remote one.
     #[serde(default)]
     pub trunk_updated: bool,
+    /// `(old, new)`: the remote default branch was renamed and the stored trunk followed it.
+    #[serde(default)]
+    pub trunk_changed: Option<(String, String)>,
     /// Branches that take part in the sync (their MRs get retargeted).
     pub scope: Vec<String>,
 }
@@ -278,6 +281,7 @@ mod tests {
                 merged: vec![("m".into(), "main".into())],
                 reparented: vec![("b".into(), "main".into())],
                 trunk_updated: true,
+                trunk_changed: None,
                 scope: vec!["b".into()],
             },
         }

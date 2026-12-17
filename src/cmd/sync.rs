@@ -19,6 +19,7 @@ pub fn run(ctx: &Ctx, all: bool) -> Result<Out> {
     let scope = select_scope(&st, all, &original, "sync")?;
 
     git.run(&["fetch", &st.remote])?;
+    let trunk_changed = follow_remote_head(ctx, &mut st)?;
     let trunk_ref = remote_trunk_ref(&st);
     let trunk_tip = git
         .rev_parse(&trunk_ref)?
@@ -98,6 +99,7 @@ pub fn run(ctx: &Ctx, all: bool) -> Result<Out> {
         current: None,
         sync: SyncData {
             trunk_updated,
+            trunk_changed,
             merged: merged_with_parent,
             reparented,
             scope: queue.clone(),
@@ -107,6 +109,32 @@ pub fn run(ctx: &Ctx, all: bool) -> Result<Out> {
         updated: vec![],
     };
     drive(ctx, &mut st, &mut op)
+}
+
+/// When `<remote>/HEAD` now points to another branch (the default branch was renamed
+/// on the remote), makes it the trunk: branches whose parent was the old trunk are
+/// re-parented onto the new one. Does nothing if the new branch was not fetched or
+/// is tracked itself. Returns `(old, new)` when the trunk changed.
+fn follow_remote_head(ctx: &Ctx, st: &mut State) -> Result<Option<(String, String)>> {
+    let git = &ctx.git;
+    let Some((remote, head)) = git.remote_head()? else {
+        return Ok(None);
+    };
+    if remote != st.remote
+        || head == st.trunk
+        || st.branches.contains_key(&head)
+        || !git.ref_exists(&format!("refs/remotes/{remote}/{head}"))?
+    {
+        return Ok(None);
+    }
+    let old = std::mem::replace(&mut st.trunk, head.clone());
+    for b in st.branches.values_mut() {
+        if b.parent == old {
+            b.parent = head.clone();
+        }
+    }
+    ctx.store.save(st)?;
+    Ok(Some((old, head)))
 }
 
 /// Moves the local trunk branch to the fetched one when that is a fast-forward, so
@@ -209,6 +237,7 @@ pub fn finish(ctx: &Ctx, st: &mut State, op: &Op) -> Result<Out> {
     let push = push_command(st, &op.rewritten);
     let merged: Vec<&String> = op.sync.merged.iter().map(|(b, _)| b).collect();
     let changed = op.sync.trunk_updated
+        || op.sync.trunk_changed.is_some()
         || !merged.is_empty()
         || !op.rewritten.is_empty()
         || !op.updated.is_empty()
@@ -218,6 +247,9 @@ pub fn finish(ctx: &Ctx, st: &mut State, op: &Op) -> Result<Out> {
     let mut lines: Vec<String> = Vec::new();
     if !changed && warnings.is_empty() {
         lines.push("up to date: nothing merged, nothing to rebase or retarget".into());
+    }
+    if let Some((old, new)) = &op.sync.trunk_changed {
+        lines.push(format!("trunk changed: `{old}` -> `{new}`"));
     }
     if op.sync.trunk_updated {
         lines.push(format!("fast-forwarded `{}`", st.trunk));
@@ -255,6 +287,9 @@ pub fn finish(ctx: &Ctx, st: &mut State, op: &Op) -> Result<Out> {
             "status": if changed { "synced" } else { "up_to_date" },
             "operation": "sync",
             "trunk_updated": op.sync.trunk_updated,
+            "trunk_changed": op.sync.trunk_changed
+                .as_ref()
+                .map(|(old, new)| json!({ "from": old, "to": new })),
             "merged": merged,
             "deleted": deleted,
             "not_deleted": not_deleted
