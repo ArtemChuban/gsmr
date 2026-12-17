@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+### Fixed
+
+- `sync` now follows a default branch that was renamed on the remote. When `<remote>/HEAD` points to another fetched branch, it becomes the trunk, and branches that sat on the old trunk are re-parented onto it. Previously the stored trunk went stale and `sync` rebased onto an outdated `<remote>/<old trunk>`. The change is reported as `trunk_changed` in `--json` output.
+
 ## 0.1.0
 
 First release.
