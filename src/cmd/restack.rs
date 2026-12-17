@@ -1,0 +1,274 @@
+use serde_json::{Value, json};
+
+use super::{Ctx, short};
+use crate::error::{Error, Result};
+use crate::git::Git;
+use crate::graph;
+use crate::output::Out;
+use crate::state::{Current, Op, State};
+
+const REBASE: [&str; 3] = ["-c", "rebase.updateRefs=false", "rebase"];
+
+pub fn run(ctx: &Ctx, all: bool) -> Result<Out> {
+    ctx.require_idle_and_clean()?;
+    let _lock = ctx.store.lock()?;
+    let mut st = ctx.load()?;
+    let git = &ctx.git;
+
+    let original = git.current_branch()?;
+    let queue = if all {
+        graph::all_ordered(&st)
+    } else {
+        let cur = original.clone().ok_or_else(|| {
+            Error::GitFailed(
+                "HEAD is detached: switch to a branch or use `gsmr restack --all`".into(),
+            )
+        })?;
+        if !st.branches.contains_key(&cur) {
+            return Err(Error::NotTracked(cur));
+        }
+        graph::stack_of(&st, &cur)
+    };
+    let mut op = Op {
+        operation: "restack".into(),
+        original,
+        original_sha: git.run(&["rev-parse", "HEAD"])?,
+        current: None,
+        queue,
+        rewritten: vec![],
+        updated: vec![],
+    };
+    drive(ctx, &mut st, &mut op)
+}
+
+/// Aligns the queued branches one by one. Stops with a conflict `Out` (exit 2)
+/// and leaves `op.json` behind; otherwise finishes and removes it.
+pub fn drive(ctx: &Ctx, st: &mut State, op: &mut Op) -> Result<Out> {
+    match drive_inner(ctx, st, op) {
+        Ok(Some(conflict)) => Ok(conflict),
+        Ok(None) => {
+            restore_original(&ctx.git, op);
+            ctx.store.clear_op()?;
+            Ok(finished(st, op))
+        }
+        Err(e) => {
+            // fail without leaving the user on a random branch
+            restore_original(&ctx.git, op);
+            let _ = ctx.store.clear_op();
+            Err(e)
+        }
+    }
+}
+
+fn drive_inner(ctx: &Ctx, st: &mut State, op: &mut Op) -> Result<Option<Out>> {
+    while let Some(name) = op.queue.first().cloned() {
+        op.queue.remove(0);
+        match align(ctx, st, &name)? {
+            Aligned::Nothing => {}
+            Aligned::Updated => op.updated.push(name),
+            Aligned::Rewritten => op.rewritten.push(name),
+            Aligned::Conflict(cur) => {
+                op.current = Some(cur);
+                return conflict_out(ctx, op).map(Some);
+            }
+        }
+        ctx.store.save(st)?;
+    }
+    Ok(None)
+}
+
+pub fn restore_original(git: &Git, op: &Op) {
+    let r = match &op.original {
+        Some(b) if git.current_branch().ok().flatten().as_deref() == Some(b) => return,
+        Some(b) => git.output(&["switch", "-q", b]),
+        None => git.output(&["switch", "-q", "--detach", &op.original_sha]),
+    };
+    let _ = r;
+}
+
+pub fn push_command(st: &State, branches: &[String]) -> Option<String> {
+    (!branches.is_empty()).then(|| {
+        format!(
+            "git push --force-with-lease {} {}",
+            st.remote,
+            branches.join(" ")
+        )
+    })
+}
+
+pub fn finished(st: &State, op: &Op) -> Out {
+    let push = push_command(st, &op.rewritten);
+    let changed = !op.rewritten.is_empty() || !op.updated.is_empty();
+    let mut text = String::new();
+    if !changed {
+        text.push_str("nothing to restack: all branches are aligned");
+    } else {
+        if !op.rewritten.is_empty() {
+            text.push_str(&format!("rewritten: {}\n", op.rewritten.join(", ")));
+        }
+        if !op.updated.is_empty() {
+            text.push_str(&format!(
+                "base updated without rewriting: {}\n",
+                op.updated.join(", ")
+            ));
+        }
+        if let Some(p) = &push {
+            text.push_str(&format!("push with: {p}"));
+        }
+    }
+    Out::new(
+        json!({
+            "status": if changed { "restacked" } else { "up_to_date" },
+            "operation": op.operation,
+            "rewritten": op.rewritten,
+            "updated": op.updated,
+            "push": push,
+        }),
+        text,
+    )
+}
+
+/// Describes the stopped rebase (exit 2) and persists `op.json`.
+pub fn conflict_out(ctx: &Ctx, op: &Op) -> Result<Out> {
+    ctx.store.save_op(op)?;
+    let git = &ctx.git;
+    let cur = op.current.as_ref().expect("conflict has a current branch");
+    let files = git.conflicted_files()?;
+    let commit = match git.rev_parse("REBASE_HEAD")? {
+        Some(sha) => {
+            let subject = git.run(&["log", "-1", "--format=%s", &sha])?;
+            json!({ "sha": sha, "subject": subject })
+        }
+        None => Value::Null,
+    };
+    let next = "resolve conflicts, `git add` the files, then run `gsmr continue` (or `gsmr abort`)";
+    let mut text = format!(
+        "conflict while rebasing `{}` onto `{}`\n",
+        cur.branch, cur.onto
+    );
+    if let Some(sha) = commit["sha"].as_str() {
+        text.push_str(&format!(
+            "commit: {} {}\n",
+            short(sha),
+            commit["subject"].as_str().unwrap_or("")
+        ));
+    }
+    if !files.is_empty() {
+        text.push_str(&format!("files:\n  {}\n", files.join("\n  ")));
+    }
+    if !op.queue.is_empty() {
+        text.push_str(&format!("remaining: {}\n", op.queue.join(", ")));
+    }
+    text.push_str(next);
+    Ok(Out {
+        json: json!({
+            "ok": false,
+            "status": "conflict",
+            "operation": op.operation,
+            "branch": cur.branch,
+            "onto": cur.onto,
+            "commit": commit,
+            "files": files,
+            "remaining": op.queue,
+            "next": next,
+        }),
+        text,
+        exit: 2,
+    })
+}
+
+enum Aligned {
+    Nothing,
+    /// Only `base` changed, the branch was not rewritten.
+    Updated,
+    Rewritten,
+    Conflict(Current),
+}
+
+fn align(ctx: &Ctx, st: &mut State, name: &str) -> Result<Aligned> {
+    let git = &ctx.git;
+    let Some(br) = st.branches.get(name).cloned() else {
+        return Err(Error::NotTracked(name.to_string()));
+    };
+    let bref = format!("refs/heads/{name}");
+    let tip = git
+        .rev_parse(&bref)?
+        .ok_or_else(|| Error::BranchNotFound(name.to_string()))?;
+    let pref = st
+        .branch_ref(git, &br.parent)?
+        .ok_or_else(|| Error::BranchNotFound(br.parent.clone()))?;
+    let ptip = git
+        .rev_parse(&pref)?
+        .ok_or_else(|| Error::BranchNotFound(br.parent.clone()))?;
+
+    if ptip == br.base {
+        return Ok(Aligned::Nothing);
+    }
+    // the branch was moved onto the parent by hand
+    if git.is_ancestor(&ptip, &tip)? {
+        set_base(st, name, &ptip);
+        return Ok(Aligned::Updated);
+    }
+    let base = if git.is_ancestor(&br.base, &tip)? {
+        br.base.clone()
+    } else {
+        recover_base(git, &pref, &tip)?.ok_or_else(|| Error::BaseLost {
+            branch: name.to_string(),
+            parent: br.parent.clone(),
+        })?
+    };
+
+    ensure_not_in_other_worktree(git, name)?;
+    let mut args: Vec<&str> = REBASE.to_vec();
+    args.extend(["--onto", &ptip, &base, name]);
+    let out = git.output(&args)?;
+    if out.status.success() {
+        set_base(st, name, &ptip);
+        let new_tip = git.rev_parse(&bref)?;
+        return Ok(if new_tip.as_deref() == Some(&tip) {
+            Aligned::Updated
+        } else {
+            Aligned::Rewritten
+        });
+    }
+    if git.rebase_in_progress()? {
+        return Ok(Aligned::Conflict(Current {
+            branch: name.to_string(),
+            onto: br.parent,
+            onto_sha: ptip,
+            old_tip: tip,
+        }));
+    }
+    Err(Error::GitFailed(format!(
+        "rebase of `{name}` failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    )))
+}
+
+pub fn set_base(st: &mut State, name: &str, base: &str) {
+    if let Some(b) = st.branches.get_mut(name) {
+        b.base = base.to_string();
+    }
+}
+
+/// Newest reflog entry of the parent that is an ancestor of the branch.
+fn recover_base(git: &Git, parent_ref: &str, tip: &str) -> Result<Option<String>> {
+    for sha in git.reflog(parent_ref)? {
+        if git.is_ancestor(&sha, tip)? {
+            return Ok(Some(sha));
+        }
+    }
+    Ok(None)
+}
+
+fn ensure_not_in_other_worktree(git: &Git, name: &str) -> Result<()> {
+    let here = git.toplevel()?;
+    let here = here.canonicalize().unwrap_or(here);
+    for (path, branch) in git.worktree_branches()? {
+        let path = path.canonicalize().unwrap_or(path);
+        if branch == name && path != here {
+            return Err(Error::BranchInOtherWorktree(name.to_string()));
+        }
+    }
+    Ok(())
+}

@@ -1,4 +1,6 @@
 pub mod log;
+pub mod restack;
+pub mod resume;
 pub mod track;
 pub mod untrack;
 
@@ -34,7 +36,6 @@ impl Ctx {
     }
 
     /// Preconditions of commands that rewrite branches.
-    #[allow(dead_code)]
     pub fn require_idle_and_clean(&self) -> Result<()> {
         self.require_idle()?;
         if self.git.is_dirty()? {

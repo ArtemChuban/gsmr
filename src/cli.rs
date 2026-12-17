@@ -63,6 +63,29 @@ current branch is not tracked). Status is one of: ok, needs-restack, missing.")]
         #[arg(long)]
         all: bool,
     },
+    /// Rebase branches onto their parents (default: the stack of the current branch)
+    #[command(after_help = "\
+Examples:
+  gsmr restack          # current branch's ancestors, itself and all descendants
+  gsmr restack --all    # every tracked tree
+
+Branches whose parent still equals their base are left untouched. On a conflict
+gsmr stops with exit code 2 and prints the files and the next step; resolve them,
+`git add` the files and run `gsmr continue` (or `gsmr abort`). Afterwards push the
+rewritten branches with the `push` command from the output.")]
+    Restack {
+        /// Restack every tracked tree, not only the current stack
+        #[arg(long)]
+        all: bool,
+    },
+    /// Continue an operation stopped by a conflict
+    #[command(after_help = "Resolve the conflicts and `git add` the files first.")]
+    Continue,
+    /// Cancel an operation stopped by a conflict
+    #[command(after_help = "\
+Aborts the rebase in progress and returns to the original branch. Branches that
+were already aligned stay aligned.")]
+    Abort,
     /// Print a shell completion script (completes commands, flags and branch names)
     #[command(after_help = "\
 Examples:

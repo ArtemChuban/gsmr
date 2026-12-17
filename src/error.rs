@@ -31,6 +31,14 @@ pub enum Error {
     TrunkUnknown,
     #[error("`{0}` is not a valid base commit for this branch")]
     InvalidBase(String),
+    #[error("no operation is in progress")]
+    NoOperation,
+    #[error(
+        "cannot restore the base of `{branch}`: no version of `{parent}` in its reflog is an ancestor of `{branch}`"
+    )]
+    BaseLost { branch: String, parent: String },
+    #[error("branch `{0}` is checked out in another worktree")]
+    BranchInOtherWorktree(String),
     #[error("{0}")]
     State(String),
     #[error("{0}")]
@@ -52,6 +60,9 @@ impl Error {
             Error::IsTrunk(_) => "is_trunk",
             Error::TrunkUnknown => "trunk_unknown",
             Error::InvalidBase(_) => "invalid_base",
+            Error::NoOperation => "no_operation",
+            Error::BaseLost { .. } => "base_lost",
+            Error::BranchInOtherWorktree(_) => "branch_in_other_worktree",
             Error::State(_) => "state_error",
             Error::GitFailed(_) => "git_failed",
         }
@@ -80,6 +91,13 @@ impl Error {
                 "set `refs/remotes/origin/HEAD` (`git remote set-head origin -a`) or create a `main`/`master` branch".into()
             }
             Error::InvalidBase(_) => "base must be a commit that is an ancestor of the branch".into(),
+            Error::NoOperation => "there is nothing to continue or abort".into(),
+            Error::BaseLost { branch, .. } => format!(
+                "find the commit of the parent the branch was built on and pass it: `gsmr track {branch} --base <sha>`"
+            ),
+            Error::BranchInOtherWorktree(_) => {
+                "switch that worktree to another branch (or remove it), then retry".into()
+            }
             Error::State(_) | Error::GitFailed(_) => return None,
         })
     }

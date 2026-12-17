@@ -41,3 +41,26 @@ pub fn root_of(st: &State, name: &str) -> Option<String> {
             .unwrap_or_else(|| name.to_string()),
     )
 }
+
+/// Descendants of `name` in depth-first order (parents before children), without `name`.
+pub fn descendants(st: &State, name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for c in children(st, name) {
+        out.push(c.clone());
+        out.extend(descendants(st, &c));
+    }
+    out
+}
+
+/// The stack of `name`: its ancestors (top first), itself, all descendants.
+pub fn stack_of(st: &State, name: &str) -> Vec<String> {
+    let mut out: Vec<String> = ancestors(st, name).into_iter().rev().collect();
+    out.push(name.to_string());
+    out.extend(descendants(st, name));
+    out
+}
+
+/// Every tracked branch reachable from the trunk, parents before children.
+pub fn all_ordered(st: &State) -> Vec<String> {
+    descendants(st, &st.trunk)
+}

@@ -20,6 +20,9 @@ impl Git {
         Command::new(&self.bin)
             .args(args)
             .env("LC_ALL", "C")
+            // never open an editor (rebase --continue, commit messages)
+            .env("GIT_EDITOR", "true")
+            .env("GIT_SEQUENCE_EDITOR", "true")
             .output()
             .map_err(|e| Error::GitFailed(format!("cannot run git: {e}")))
     }
@@ -116,5 +119,56 @@ impl Git {
         Ok(head
             .split_once('/')
             .map(|(r, b)| (r.to_string(), b.to_string())))
+    }
+
+    /// True while a rebase is stopped (merge or apply backend).
+    pub fn rebase_in_progress(&self) -> Result<bool> {
+        for dir in ["rebase-merge", "rebase-apply"] {
+            let path = self.run(&["rev-parse", "--path-format=absolute", "--git-path", dir])?;
+            if std::path::Path::new(&path).exists() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Commits a ref pointed to over time, newest first.
+    pub fn reflog(&self, full_ref: &str) -> Result<Vec<String>> {
+        Ok(self
+            .try_run(&["reflog", "show", "--format=%H", full_ref])?
+            .map(|s| s.lines().map(str::to_string).collect())
+            .unwrap_or_default())
+    }
+
+    /// Files with unresolved conflicts.
+    pub fn conflicted_files(&self) -> Result<Vec<String>> {
+        Ok(self
+            .run(&["diff", "--name-only", "--diff-filter=U"])?
+            .lines()
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// Root of the current worktree.
+    pub fn toplevel(&self) -> Result<PathBuf> {
+        self.run(&["rev-parse", "--show-toplevel"])
+            .map(PathBuf::from)
+    }
+
+    /// `(worktree path, branch)` for every worktree that has a branch checked out.
+    pub fn worktree_branches(&self) -> Result<Vec<(PathBuf, String)>> {
+        let raw = self.run(&["worktree", "list", "--porcelain"])?;
+        let mut out = Vec::new();
+        let mut path = None;
+        for line in raw.lines() {
+            if let Some(p) = line.strip_prefix("worktree ") {
+                path = Some(PathBuf::from(p));
+            } else if let Some(b) = line.strip_prefix("branch refs/heads/")
+                && let Some(p) = &path
+            {
+                out.push((p.clone(), b.to_string()));
+            }
+        }
+        Ok(out)
     }
 }

@@ -63,6 +63,32 @@ impl State {
     }
 }
 
+/// The branch whose rebase stopped on a conflict.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Current {
+    pub branch: String,
+    /// Parent branch name.
+    pub onto: String,
+    /// Parent commit the branch is being rebased onto (becomes the new base).
+    pub onto_sha: String,
+    /// Tip of the branch before the rebase started.
+    pub old_tip: String,
+}
+
+/// `op.json`: an operation interrupted by a conflict.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Op {
+    pub operation: String,
+    /// Branch the user was on when the operation started (None: detached HEAD).
+    pub original: Option<String>,
+    pub original_sha: String,
+    pub current: Option<Current>,
+    /// Branches still to be aligned, in order.
+    pub queue: Vec<String>,
+    pub rewritten: Vec<String>,
+    pub updated: Vec<String>,
+}
+
 /// On-disk location of gsmr data: `<git-common-dir>/gsmr`.
 pub struct Store {
     dir: PathBuf,
@@ -100,6 +126,32 @@ impl Store {
         let raw = fs::read_to_string(self.op_path()).ok()?;
         let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
         Some(v["operation"].as_str().unwrap_or("unknown").to_string())
+    }
+
+    pub fn load_op(&self) -> Result<Option<Op>> {
+        match fs::read_to_string(self.op_path()) {
+            Ok(raw) => serde_json::from_str(&raw)
+                .map(Some)
+                .map_err(|e| Error::State(format!("{} is corrupt: {e}", self.op_path().display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_err("cannot read op", e)),
+        }
+    }
+
+    pub fn save_op(&self, op: &Op) -> Result<()> {
+        fs::create_dir_all(&self.dir).map_err(|e| io_err("cannot create gsmr dir", e))?;
+        let tmp = self.dir.join("op.json.tmp");
+        let body = serde_json::to_string_pretty(op).expect("op serializes");
+        fs::write(&tmp, body + "\n").map_err(|e| io_err("cannot write op", e))?;
+        fs::rename(&tmp, self.op_path()).map_err(|e| io_err("cannot replace op", e))
+    }
+
+    pub fn clear_op(&self) -> Result<()> {
+        match fs::remove_file(self.op_path()) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io_err("cannot remove op", e)),
+        }
     }
 
     pub fn lock(&self) -> Result<Lock> {

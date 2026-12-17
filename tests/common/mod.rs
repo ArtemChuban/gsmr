@@ -48,6 +48,17 @@ impl Repo {
         self.git(&["commit", "-q", "--allow-empty", "-m", msg]);
     }
 
+    /// Writes `content` to `file` and commits it on the current branch.
+    pub fn write_commit(&self, file: &str, content: &str, msg: &str) {
+        std::fs::write(self.path().join(file), content).unwrap();
+        self.git(&["add", file]);
+        self.git(&["commit", "-q", "-m", msg]);
+    }
+
+    pub fn amend(&self, msg: &str) {
+        self.git(&["commit", "-q", "--amend", "--allow-empty", "-m", msg]);
+    }
+
     /// Creates a branch from the current HEAD, switches to it and adds `n` commits.
     pub fn branch(&self, name: &str, n: usize) {
         self.git(&["switch", "-q", "-c", name]);
@@ -66,6 +77,10 @@ impl Repo {
             .args(args)
             .arg("--json")
             .current_dir(self.path())
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .output()
             .unwrap();
