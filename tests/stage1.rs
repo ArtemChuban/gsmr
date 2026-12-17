@@ -15,7 +15,7 @@ fn chain() -> Repo {
 #[test]
 fn track_computes_base_and_log_shows_tree() {
     let r = chain();
-    let v = r.gsmr_ok(&["log"]);
+    let v = r.gsmr_ok(&["ls"]);
     assert_eq!(v["trunk"], "main");
     assert_eq!(v["current"], "feat-b");
     let a = &v["tree"][0];
@@ -42,7 +42,7 @@ fn needs_restack_after_parent_rewritten() {
     let r = chain();
     r.git(&["switch", "-q", "feat-a"]);
     r.git(&["commit", "-q", "--amend", "--allow-empty", "-m", "amended"]);
-    let v = r.gsmr_ok(&["log"]);
+    let v = r.gsmr_ok(&["ls"]);
     assert_eq!(v["tree"][0]["status"], "ok");
     assert_eq!(v["tree"][0]["children"][0]["status"], "needs-restack");
 }
@@ -52,7 +52,7 @@ fn missing_branch_is_reported() {
     let r = chain();
     r.git(&["switch", "-q", "main"]);
     r.git(&["branch", "-D", "feat-b"]);
-    let v = r.gsmr_ok(&["log", "--all"]);
+    let v = r.gsmr_ok(&["ls", "--all"]);
     assert_eq!(v["tree"][0]["children"][0]["status"], "missing");
 }
 
@@ -84,7 +84,7 @@ fn track_explicit_base() {
     let v = r.gsmr_ok(&["track", "feat-a", "--parent", "main", "--base", &mid]);
     assert_eq!(v["base"], mid);
     assert_eq!(v["needs_restack"], true);
-    assert_eq!(r.gsmr_ok(&["log"])["tree"][0]["commits"], 1);
+    assert_eq!(r.gsmr_ok(&["ls"])["tree"][0]["commits"], 1);
     assert_eq!(
         r.gsmr_err(&["track", "feat-a", "--base", "feat-a~5"]),
         "invalid_base"
@@ -99,7 +99,7 @@ fn reparent_keeps_base_and_marks_needs_restack() {
     assert_eq!(v["status"], "updated");
     assert_eq!(v["base"], b_base);
     assert_eq!(v["needs_restack"], true);
-    let log = r.gsmr_ok(&["log", "--all"]);
+    let log = r.gsmr_ok(&["ls", "--all"]);
     let names: Vec<_> = log["tree"]
         .as_array()
         .unwrap()
@@ -132,7 +132,7 @@ fn untrack_refuses_with_children_then_works_bottom_up() {
     assert_eq!(r.gsmr_err(&["untrack", "feat-a"]), "not_tracked");
     // git branches are untouched
     r.git(&["rev-parse", "--verify", "feat-a"]);
-    assert_eq!(r.gsmr_ok(&["log"])["tree"].as_array().unwrap().len(), 0);
+    assert_eq!(r.gsmr_ok(&["ls"])["tree"].as_array().unwrap().len(), 0);
 }
 
 #[test]
@@ -143,16 +143,16 @@ fn log_defaults_to_current_tree_and_all_shows_every_tree() {
     r.branch("fix-x", 1);
     r.gsmr_ok(&["track", "feat-a", "--parent", "main"]);
     r.gsmr_ok(&["track", "fix-x", "--parent", "main"]);
-    assert_eq!(r.gsmr_ok(&["log"])["tree"].as_array().unwrap().len(), 1);
+    assert_eq!(r.gsmr_ok(&["ls"])["tree"].as_array().unwrap().len(), 1);
     assert_eq!(
-        r.gsmr_ok(&["log", "--all"])["tree"]
+        r.gsmr_ok(&["ls", "--all"])["tree"]
             .as_array()
             .unwrap()
             .len(),
         2
     );
     r.git(&["switch", "-q", "main"]);
-    assert_eq!(r.gsmr_ok(&["log"])["tree"].as_array().unwrap().len(), 2);
+    assert_eq!(r.gsmr_ok(&["ls"])["tree"].as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -169,14 +169,14 @@ fn track_and_untrack_work_on_dirty_tree_but_not_during_operation() {
     )
     .unwrap();
     assert_eq!(r.gsmr_err(&["untrack", "feat-b"]), "operation_in_progress");
-    r.gsmr_ok(&["log"]); // read-only commands still work
+    r.gsmr_ok(&["ls"]); // read-only commands still work
 }
 
 #[test]
 fn outside_repo_is_not_a_repo() {
     let dir = tempfile::tempdir().unwrap();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_gsmr"))
-        .args(["log", "--json"])
+        .args(["ls", "--json"])
         .current_dir(dir.path())
         .env("GIT_CEILING_DIRECTORIES", dir.path().parent().unwrap())
         .output()
@@ -190,7 +190,7 @@ fn outside_repo_is_not_a_repo() {
 fn text_output_renders_tree() {
     let r = chain();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_gsmr"))
-        .arg("log")
+        .arg("ls")
         .current_dir(r.path())
         .output()
         .unwrap();

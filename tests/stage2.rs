@@ -56,7 +56,7 @@ fn restack_after_amend_in_the_middle() {
     assert_eq!(r.git(&["rev-parse", "feat-b~1"]), r.rev("feat-a"));
     assert_eq!(r.git(&["symbolic-ref", "--short", "HEAD"]), "feat-b");
     assert_eq!(
-        r.gsmr_ok(&["log"])["tree"][0]["children"][0]["status"],
+        r.gsmr_ok(&["ls"])["tree"][0]["children"][0]["status"],
         "ok"
     );
     // idempotent
@@ -80,7 +80,7 @@ fn restack_moves_exactly_own_commits() {
     r.gsmr_ok(&["restack"]);
     assert_eq!(r.git(&["rev-list", "--count", "feat-a..feat-b"]), "3");
     assert_eq!(r.git(&["rev-list", "--count", "main..feat-a"]), "3");
-    assert_eq!(r.gsmr_ok(&["log"])["tree"][0]["children"][0]["commits"], 3);
+    assert_eq!(r.gsmr_ok(&["ls"])["tree"][0]["children"][0]["commits"], 3);
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn branch_moved_by_hand_only_updates_base() {
     assert!(names(&v["rewritten"]).is_empty());
     assert_eq!(r.rev("feat-b"), tip);
     assert_eq!(
-        r.gsmr_ok(&["log", "--all"])["tree"][0]["children"][0]["status"],
+        r.gsmr_ok(&["ls", "--all"])["tree"][0]["children"][0]["status"],
         "ok"
     );
 }
@@ -202,7 +202,7 @@ fn conflict_then_continue() {
     assert_eq!(r.git(&["symbolic-ref", "--short", "HEAD"]), "feat-b");
     assert_eq!(r.git(&["rev-parse", "feat-b~1"]), r.rev("feat-a"));
     assert_eq!(r.git(&["rev-parse", "feat-c~1"]), r.rev("feat-b"));
-    let log = r.gsmr_ok(&["log"]);
+    let log = r.gsmr_ok(&["ls"]);
     assert_eq!(log["tree"][0]["children"][0]["status"], "ok");
     assert_eq!(log["tree"][0]["children"][0]["children"][0]["status"], "ok");
 }
@@ -242,7 +242,7 @@ fn conflict_then_abort() {
     assert_eq!(r.git(&["symbolic-ref", "--short", "HEAD"]), "feat-b");
     assert_eq!((r.rev("feat-b"), r.rev("feat-c")), (b, c));
     assert_eq!(
-        r.gsmr_ok(&["log"])["tree"][0]["children"][0]["status"],
+        r.gsmr_ok(&["ls"])["tree"][0]["children"][0]["status"],
         "needs-restack"
     );
     assert_eq!(r.gsmr_err(&["abort"]), "no_operation");

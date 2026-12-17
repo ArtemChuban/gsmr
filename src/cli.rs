@@ -58,7 +58,7 @@ branch's base, so the branch becomes `needs-restack`.")]
     #[command(after_help = "\
 By default shows the tree that contains the current branch (all trees if the
 current branch is not tracked). Status is one of: ok, needs-restack, missing.")]
-    Log {
+    Ls {
         /// Show all trees
         #[arg(long)]
         all: bool,
