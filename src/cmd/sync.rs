@@ -1,0 +1,279 @@
+use std::collections::HashSet;
+
+use serde_json::json;
+
+use super::Ctx;
+use super::restack::{drive, push_command, remote_trunk_ref, select_scope};
+use crate::error::{Error, Result};
+use crate::glab::Mr;
+use crate::output::Out;
+use crate::state::{Op, State, SyncData};
+
+pub fn run(ctx: &Ctx, all: bool) -> Result<Out> {
+    ctx.require_idle_and_clean()?;
+    let _lock = ctx.store.lock()?;
+    let mut st = ctx.load()?;
+    let git = &ctx.git;
+
+    let original = git.current_branch()?;
+    let scope = select_scope(&st, all, &original, "sync")?;
+
+    git.run(&["fetch", &st.remote])?;
+    let trunk_ref = remote_trunk_ref(&st);
+    let trunk_tip = git
+        .rev_parse(&trunk_ref)?
+        .ok_or_else(|| Error::GitFailed(format!("`{trunk_ref}` does not exist after fetch")))?;
+
+    let trunk_updated = fast_forward_trunk(ctx, &st, &trunk_tip)?;
+
+    // find merged branches (nothing is modified until every lookup succeeded)
+    let mut merged: Vec<String> = Vec::new();
+    let mut mrs: Vec<(String, u32)> = Vec::new();
+    for name in &scope {
+        let Some(tip) = git.rev_parse(&format!("refs/heads/{name}"))? else {
+            continue; // missing in git: the rebase step reports it
+        };
+        let br = &st.branches[name];
+        let mr = find_mr(ctx, br.mr, name)?;
+        if let Some(m) = &mr {
+            mrs.push((name.clone(), m.iid));
+        }
+        let is_merged = match &mr {
+            Some(m) => m.state == "merged",
+            // without an MR: its own commits are already in the trunk
+            None => tip != br.base && git.is_ancestor(&tip, &trunk_tip)?,
+        };
+        if is_merged {
+            merged.push(name.clone());
+        }
+    }
+    for (name, iid) in mrs {
+        if let Some(b) = st.branches.get_mut(&name) {
+            b.mr = Some(iid);
+        }
+    }
+
+    // re-parent the children of merged branches onto the nearest surviving ancestor
+    let merged_set: HashSet<&String> = merged.iter().collect();
+    let surviving_parent = |st: &State, start: &str| {
+        let mut p = start.to_string();
+        let mut guard = st.branches.len() + 1;
+        while guard > 0
+            && let Some(b) = st.branches.get(&p)
+            && merged_set.contains(&p)
+        {
+            p = b.parent.clone();
+            guard -= 1;
+        }
+        p
+    };
+    let reparented: Vec<(String, String)> = st
+        .branches
+        .iter()
+        .filter(|(n, b)| !merged_set.contains(n) && merged_set.contains(&b.parent))
+        .map(|(n, b)| (n.clone(), surviving_parent(&st, &b.parent)))
+        .collect();
+    let merged_with_parent: Vec<(String, String)> = merged
+        .iter()
+        .map(|m| (m.clone(), surviving_parent(&st, &st.branches[m].parent)))
+        .collect();
+    for (name, parent) in &reparented {
+        if let Some(b) = st.branches.get_mut(name) {
+            b.parent = parent.clone();
+        }
+    }
+    for m in &merged {
+        st.branches.remove(m);
+    }
+    ctx.store.save(&st)?;
+
+    let queue: Vec<String> = scope
+        .into_iter()
+        .filter(|n| st.branches.contains_key(n))
+        .collect();
+    let mut op = Op {
+        operation: "sync".into(),
+        original,
+        original_sha: git.run(&["rev-parse", "HEAD"])?,
+        current: None,
+        sync: SyncData {
+            trunk_updated,
+            merged: merged_with_parent,
+            reparented,
+            scope: queue.clone(),
+        },
+        queue,
+        rewritten: vec![],
+        updated: vec![],
+    };
+    drive(ctx, &mut st, &mut op)
+}
+
+/// Moves the local trunk branch to the fetched one when that is a fast-forward, so
+/// that `ls` and `restack` see the same trunk as `sync`. Skipped if the branch is
+/// checked out in another worktree. Returns whether it moved.
+fn fast_forward_trunk(ctx: &Ctx, st: &State, remote_tip: &str) -> Result<bool> {
+    let git = &ctx.git;
+    let local_ref = format!("refs/heads/{}", st.trunk);
+    let Some(local_tip) = git.rev_parse(&local_ref)? else {
+        return Ok(false);
+    };
+    if local_tip == remote_tip || !git.is_ancestor(&local_tip, remote_tip)? {
+        return Ok(false);
+    }
+    if git.current_branch()?.as_deref() == Some(st.trunk.as_str()) {
+        git.run(&["merge", "-q", "--ff-only", remote_tip])?;
+        return Ok(true);
+    }
+    if git.worktree_branches()?.iter().any(|(_, b)| *b == st.trunk) {
+        return Ok(false);
+    }
+    git.run(&["update-ref", &local_ref, remote_tip, &local_tip])?;
+    Ok(true)
+}
+
+/// The merge request of a branch: by cached IID, else the open one, else a merged one.
+fn find_mr(ctx: &Ctx, cached: Option<u32>, name: &str) -> Result<Option<Mr>> {
+    match open_mr(ctx, cached, name)? {
+        Some(mr) => Ok(Some(mr)),
+        None if cached.is_some() => Ok(None),
+        None => ctx.glab.merged_mr_for_branch(name),
+    }
+}
+
+fn open_mr(ctx: &Ctx, cached: Option<u32>, name: &str) -> Result<Option<Mr>> {
+    match cached {
+        Some(iid) => ctx.glab.mr_view(iid).map(Some),
+        None => match ctx.glab.mr_for_branch(name)? {
+            Some(found) => ctx.glab.mr_view(found.iid).map(Some),
+            None => Ok(None),
+        },
+    }
+}
+
+/// Last steps once everything is rebased: retarget MRs, delete merged branches.
+/// Problems here do not undo the finished rebase, they are reported as warnings.
+pub fn finish(ctx: &Ctx, st: &mut State, op: &Op) -> Result<Out> {
+    let git = &ctx.git;
+    let mut warnings: Vec<String> = Vec::new();
+
+    let mut retargeted = Vec::new();
+    for name in &op.sync.scope {
+        let Some(br) = st.branches.get(name).cloned() else {
+            continue;
+        };
+        let mr = match open_mr(ctx, br.mr, name) {
+            Ok(Some(mr)) => mr,
+            Ok(None) => continue,
+            Err(e) => {
+                warnings.push(format!("cannot look up the MR of `{name}`: {e}"));
+                continue;
+            }
+        };
+        if let Some(b) = st.branches.get_mut(name) {
+            b.mr = Some(mr.iid);
+        }
+        if mr.state == "opened" && mr.target_branch != br.parent {
+            match ctx.glab.mr_set_target(mr.iid, &br.parent) {
+                Ok(()) => retargeted.push((name.clone(), mr.iid, br.parent.clone())),
+                Err(e) => warnings.push(format!("cannot retarget MR !{}: {e}", mr.iid)),
+            }
+        }
+    }
+
+    let mut deleted = Vec::new();
+    let mut not_deleted: Vec<(String, String)> = Vec::new();
+    for (name, parent) in &op.sync.merged {
+        if git.current_branch()?.as_deref() == Some(name) {
+            let switched = if *parent == st.trunk {
+                if git.ref_exists(&format!("refs/heads/{parent}"))? {
+                    git.output(&["switch", "-q", parent])
+                } else {
+                    git.output(&["switch", "-q", "--detach", &remote_trunk_ref(st)])
+                }
+            } else {
+                git.output(&["switch", "-q", parent])
+            };
+            if !matches!(&switched, Ok(o) if o.status.success()) {
+                not_deleted.push((name.clone(), format!("cannot switch away to `{parent}`")));
+                continue;
+            }
+        }
+        match git.run(&["branch", "-D", name]) {
+            Ok(_) => deleted.push(name.clone()),
+            Err(e) => not_deleted.push((name.clone(), e.to_string())),
+        }
+    }
+    ctx.store.save(st)?;
+
+    let push = push_command(st, &op.rewritten);
+    let merged: Vec<&String> = op.sync.merged.iter().map(|(b, _)| b).collect();
+    let changed = op.sync.trunk_updated
+        || !merged.is_empty()
+        || !op.rewritten.is_empty()
+        || !op.updated.is_empty()
+        || !op.sync.reparented.is_empty()
+        || !retargeted.is_empty();
+
+    let mut lines: Vec<String> = Vec::new();
+    if !changed && warnings.is_empty() {
+        lines.push("up to date: nothing merged, nothing to rebase or retarget".into());
+    }
+    if op.sync.trunk_updated {
+        lines.push(format!("fast-forwarded `{}`", st.trunk));
+    }
+    if !deleted.is_empty() {
+        lines.push(format!("merged, deleted: {}", deleted.join(", ")));
+    }
+    for (b, why) in &not_deleted {
+        lines.push(format!("merged, NOT deleted: {b} ({why})"));
+    }
+    for (b, p) in &op.sync.reparented {
+        lines.push(format!("re-parented `{b}` onto `{p}`"));
+    }
+    if !op.rewritten.is_empty() {
+        lines.push(format!("rewritten: {}", op.rewritten.join(", ")));
+    }
+    if !op.updated.is_empty() {
+        lines.push(format!(
+            "base updated without rewriting: {}",
+            op.updated.join(", ")
+        ));
+    }
+    for (b, iid, target) in &retargeted {
+        lines.push(format!("retargeted !{iid} (`{b}`) to `{target}`"));
+    }
+    for w in &warnings {
+        lines.push(format!("warning: {w}"));
+    }
+    if let Some(p) = &push {
+        lines.push(format!("push with: {p}"));
+    }
+
+    Ok(Out::new(
+        json!({
+            "status": if changed { "synced" } else { "up_to_date" },
+            "operation": "sync",
+            "trunk_updated": op.sync.trunk_updated,
+            "merged": merged,
+            "deleted": deleted,
+            "not_deleted": not_deleted
+                .iter()
+                .map(|(b, why)| json!({ "branch": b, "reason": why }))
+                .collect::<Vec<_>>(),
+            "reparented": op.sync.reparented
+                .iter()
+                .map(|(b, p)| json!({ "branch": b, "parent": p }))
+                .collect::<Vec<_>>(),
+            "rewritten": op.rewritten,
+            "updated": op.updated,
+            "retargeted": retargeted
+                .iter()
+                .map(|(b, iid, t)| json!({ "branch": b, "mr": iid, "target": t }))
+                .collect::<Vec<_>>(),
+            "warnings": warnings,
+            "push": push,
+        }),
+        lines.join("\n"),
+    ))
+}

@@ -9,6 +9,7 @@ pub struct Repo {
     pub dir: TempDir,
     envs: std::cell::RefCell<Vec<(String, String)>>,
     fake: Option<TempDir>,
+    origin: Option<TempDir>,
 }
 
 impl Repo {
@@ -18,6 +19,7 @@ impl Repo {
             dir: tempfile::tempdir().unwrap(),
             envs: Default::default(),
             fake: None,
+            origin: None,
         };
         repo.git(&["init", "-q", "-b", "main"]);
         repo.commit("initial");
@@ -43,6 +45,7 @@ case "$2" in
   view)
     f="$d/view_$3.json"
     if [ -f "$f" ]; then cat "$f"; else echo "404 not found" >&2; exit 1; fi ;;
+  update) exit 0 ;;
   *) exit 1 ;;
 esac
 "#,
@@ -55,6 +58,37 @@ esac
             .push(("GSMR_GLAB".into(), script.to_string_lossy().into()));
         self.fake = Some(fake);
         self
+    }
+
+    /// Adds a bare `origin` with `main` pushed and `origin/HEAD` set.
+    pub fn with_origin(mut self) -> Repo {
+        let origin = tempfile::tempdir().unwrap();
+        let path = origin.path().to_string_lossy().to_string();
+        let init = Command::new("git")
+            .args(["init", "-q", "--bare", "-b", "main", &path])
+            .output()
+            .unwrap();
+        assert!(init.status.success());
+        self.git(&["remote", "add", "origin", &path]);
+        self.git(&["push", "-q", "origin", "main"]);
+        self.git(&["fetch", "-q", "origin"]);
+        self.git(&["remote", "set-head", "origin", "main"]);
+        self.origin = Some(origin);
+        self
+    }
+
+    /// A second clone of `origin`, standing for someone else's work.
+    pub fn upstream(&self) -> Upstream {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = self.origin.as_ref().expect("with_origin").path();
+        let out = Command::new("git")
+            .args(["clone", "-q"])
+            .arg(origin)
+            .arg(dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        Upstream(dir)
     }
 
     fn fake_dir(&self) -> &Path {
@@ -163,5 +197,34 @@ esac
         assert_eq!(code, 1, "gsmr {args:?} should fail: {v}");
         assert_eq!(v["ok"], false);
         v["error"]["code"].as_str().unwrap().to_string()
+    }
+}
+
+pub struct Upstream(TempDir);
+
+impl Upstream {
+    pub fn git(&self, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(self.0.path())
+            .env("GIT_AUTHOR_NAME", "u")
+            .env("GIT_AUTHOR_EMAIL", "u@u")
+            .env("GIT_COMMITTER_NAME", "u")
+            .env("GIT_COMMITTER_EMAIL", "u@u")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "upstream git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    pub fn write_commit(&self, file: &str, content: &str, msg: &str) {
+        std::fs::write(self.0.path().join(file), content).unwrap();
+        self.git(&["add", file]);
+        self.git(&["commit", "-q", "-m", msg]);
     }
 }

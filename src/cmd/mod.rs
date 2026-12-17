@@ -1,6 +1,7 @@
 pub mod ls;
 pub mod restack;
 pub mod resume;
+pub mod sync;
 pub mod track;
 pub mod untrack;
 

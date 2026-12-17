@@ -102,6 +102,33 @@ impl Glab {
             .find(|m| m.source_branch.is_empty() || m.source_branch == branch))
     }
 
+    /// The merged merge request whose source branch is `branch`, if any.
+    pub fn merged_mr_for_branch(&self, branch: &str) -> Result<Option<Mr>> {
+        let args = [
+            "mr",
+            "list",
+            "--source-branch",
+            branch,
+            "--merged",
+            "-F",
+            "json",
+        ];
+        let text = self.run(&args)?;
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let mrs: Vec<Mr> = Self::parse(&args, &text)?;
+        Ok(mrs.into_iter().map(Mr::normalized).find(|m| {
+            m.state == "merged" && (m.source_branch.is_empty() || m.source_branch == branch)
+        }))
+    }
+
+    pub fn mr_set_target(&self, iid: u32, target: &str) -> Result<()> {
+        let id = iid.to_string();
+        self.run(&["mr", "update", id.as_str(), "--target-branch", target])
+            .map(|_| ())
+    }
+
     pub fn mr_view(&self, iid: u32) -> Result<Mr> {
         let id = iid.to_string();
         let args = ["mr", "view", id.as_str(), "-F", "json"];

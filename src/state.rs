@@ -75,6 +75,21 @@ pub struct Current {
     pub old_tip: String,
 }
 
+/// Extra data of an interrupted `sync`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SyncData {
+    /// `(merged branch, nearest surviving parent)`: already untracked, the git
+    /// branches are deleted at the end.
+    pub merged: Vec<(String, String)>,
+    /// `(branch, new parent)` pairs: children of merged branches.
+    pub reparented: Vec<(String, String)>,
+    /// The local trunk branch was fast-forwarded to the remote one.
+    #[serde(default)]
+    pub trunk_updated: bool,
+    /// Branches that take part in the sync (their MRs get retargeted).
+    pub scope: Vec<String>,
+}
+
 /// `op.json`: an operation interrupted by a conflict.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Op {
@@ -87,6 +102,8 @@ pub struct Op {
     pub queue: Vec<String>,
     pub rewritten: Vec<String>,
     pub updated: Vec<String>,
+    #[serde(default)]
+    pub sync: SyncData,
 }
 
 /// On-disk location of gsmr data: `<git-common-dir>/gsmr`.

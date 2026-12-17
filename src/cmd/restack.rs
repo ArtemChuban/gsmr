@@ -16,19 +16,7 @@ pub fn run(ctx: &Ctx, all: bool) -> Result<Out> {
     let git = &ctx.git;
 
     let original = git.current_branch()?;
-    let queue = if all {
-        graph::all_ordered(&st)
-    } else {
-        let cur = original.clone().ok_or_else(|| {
-            Error::GitFailed(
-                "HEAD is detached: switch to a branch or use `gsmr restack --all`".into(),
-            )
-        })?;
-        if !st.branches.contains_key(&cur) {
-            return Err(Error::NotTracked(cur));
-        }
-        graph::stack_of(&st, &cur)
-    };
+    let queue = select_scope(&st, all, &original, "restack")?;
     let mut op = Op {
         operation: "restack".into(),
         original,
@@ -37,8 +25,30 @@ pub fn run(ctx: &Ctx, all: bool) -> Result<Out> {
         queue,
         rewritten: vec![],
         updated: vec![],
+        sync: Default::default(),
     };
     drive(ctx, &mut st, &mut op)
+}
+
+/// Branches a command works on: everything, or the stack of the current branch.
+pub fn select_scope(
+    st: &State,
+    all: bool,
+    current: &Option<String>,
+    command: &str,
+) -> Result<Vec<String>> {
+    if all {
+        return Ok(graph::all_ordered(st));
+    }
+    let cur = current.clone().ok_or_else(|| {
+        Error::GitFailed(format!(
+            "HEAD is detached: switch to a branch or use `gsmr {command} --all`"
+        ))
+    })?;
+    if !st.branches.contains_key(&cur) {
+        return Err(Error::NotTracked(cur));
+    }
+    Ok(graph::stack_of(st, &cur))
 }
 
 /// Aligns the queued branches one by one. Stops with a conflict `Out` (exit 2)
@@ -48,8 +58,13 @@ pub fn drive(ctx: &Ctx, st: &mut State, op: &mut Op) -> Result<Out> {
         Ok(Some(conflict)) => Ok(conflict),
         Ok(None) => {
             restore_original(&ctx.git, op);
+            let out = if op.operation == "sync" {
+                super::sync::finish(ctx, st, op)
+            } else {
+                Ok(finished(st, op))
+            };
             ctx.store.clear_op()?;
-            Ok(finished(st, op))
+            out
         }
         Err(e) => {
             // fail without leaving the user on a random branch
@@ -63,7 +78,7 @@ pub fn drive(ctx: &Ctx, st: &mut State, op: &mut Op) -> Result<Out> {
 fn drive_inner(ctx: &Ctx, st: &mut State, op: &mut Op) -> Result<Option<Out>> {
     while let Some(name) = op.queue.first().cloned() {
         op.queue.remove(0);
-        match align(ctx, st, &name)? {
+        match align(ctx, st, &name, op.operation == "sync")? {
             Aligned::Nothing => {}
             Aligned::Updated => op.updated.push(name),
             Aligned::Rewritten => op.rewritten.push(name),
@@ -185,7 +200,9 @@ enum Aligned {
     Conflict(Current),
 }
 
-fn align(ctx: &Ctx, st: &mut State, name: &str) -> Result<Aligned> {
+/// `remote_trunk`: branches on the trunk are aligned with `<remote>/<trunk>` (sync)
+/// instead of the local trunk branch.
+fn align(ctx: &Ctx, st: &mut State, name: &str, remote_trunk: bool) -> Result<Aligned> {
     let git = &ctx.git;
     let Some(br) = st.branches.get(name).cloned() else {
         return Err(Error::NotTracked(name.to_string()));
@@ -194,9 +211,12 @@ fn align(ctx: &Ctx, st: &mut State, name: &str) -> Result<Aligned> {
     let tip = git
         .rev_parse(&bref)?
         .ok_or_else(|| Error::BranchNotFound(name.to_string()))?;
-    let pref = st
-        .branch_ref(git, &br.parent)?
-        .ok_or_else(|| Error::BranchNotFound(br.parent.clone()))?;
+    let pref = if remote_trunk && br.parent == st.trunk {
+        remote_trunk_ref(st)
+    } else {
+        st.branch_ref(git, &br.parent)?
+            .ok_or_else(|| Error::BranchNotFound(br.parent.clone()))?
+    };
     let ptip = git
         .rev_parse(&pref)?
         .ok_or_else(|| Error::BranchNotFound(br.parent.clone()))?;
@@ -243,6 +263,10 @@ fn align(ctx: &Ctx, st: &mut State, name: &str) -> Result<Aligned> {
         "rebase of `{name}` failed: {}",
         String::from_utf8_lossy(&out.stderr).trim()
     )))
+}
+
+pub fn remote_trunk_ref(st: &State) -> String {
+    format!("refs/remotes/{}/{}", st.remote, st.trunk)
 }
 
 pub fn set_base(st: &mut State, name: &str, base: &str) {

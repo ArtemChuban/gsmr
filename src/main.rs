@@ -47,6 +47,7 @@ fn main() {
         Command::Untrack { branch } => cmd::untrack::run(&ctx, branch),
         Command::Ls { all, remote } => cmd::ls::run(&ctx, all, remote),
         Command::Restack { all } => cmd::restack::run(&ctx, all),
+        Command::Sync { all } => cmd::sync::run(&ctx, all),
         Command::Continue => cmd::resume::run_continue(&ctx),
         Command::Abort => cmd::resume::run_abort(&ctx),
         Command::Completions { .. } => unreachable!(),

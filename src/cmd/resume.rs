@@ -58,6 +58,18 @@ pub fn run_abort(ctx: &Ctx) -> Result<Out> {
         Some(b) => format!("aborted {}: rebase of `{b}` cancelled", op.operation),
         None => format!("aborted {}", op.operation),
     };
+    let merged: Vec<&String> = op.sync.merged.iter().map(|(b, _)| b).collect();
+    let mut text = text;
+    if !merged.is_empty() {
+        text.push_str(&format!(
+            "\nmerged branches left in git (no longer tracked): {}",
+            merged
+                .iter()
+                .map(|b| b.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     Ok(Out::new(
         json!({
             "status": "aborted",
@@ -65,6 +77,7 @@ pub fn run_abort(ctx: &Ctx) -> Result<Out> {
             "branch": branch,
             "rewritten": op.rewritten,
             "updated": op.updated,
+            "merged_not_deleted": merged,
         }),
         text,
     ))
