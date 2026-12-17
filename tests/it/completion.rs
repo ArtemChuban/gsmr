@@ -1,7 +1,6 @@
-//! Dynamic completion end to end (bash protocol of clap_complete).
-mod common;
+//! Dynamic shell completion end to end (bash protocol of clap_complete).
 
-use common::Repo;
+use crate::common::Repo;
 
 /// Candidates without flags (an empty word also offers `--json`, `--help`).
 fn complete(r: &Repo, words: &[&str]) -> Vec<String> {
@@ -131,4 +130,19 @@ fn completion_survives_corrupt_state() {
     let r = repo();
     std::fs::write(r.state_path(), "junk").unwrap();
     assert!(complete(&r, &["untrack", ""]).is_empty());
+}
+
+#[test]
+fn completes_branch_names() {
+    let r = Repo::new();
+    r.branch("feat-a", 1);
+    r.branch("feat-b", 1);
+    r.branch("other", 1);
+    r.gsmr_ok(&["track", "feat-a", "--parent", "main"]);
+    assert_eq!(complete(&r, &["track", "f"]), ["feat-a", "feat-b"]);
+    assert_eq!(complete(&r, &["untrack", ""]), ["feat-a"]);
+    assert_eq!(
+        complete(&r, &["track", "feat-b", "--parent", ""]),
+        ["main", "feat-a"]
+    );
 }

@@ -1,7 +1,6 @@
-//! Command-line surface: parsing, help, exit codes, text output.
-mod common;
+//! Command-line surface: parsing, help, exit codes, error format.
 
-use common::Repo;
+use crate::common::Repo;
 use std::process::Command;
 
 fn bare(args: &[&str]) -> (i32, String, String) {
@@ -141,100 +140,32 @@ fn state_errors_have_no_hint_key() {
 }
 
 #[test]
-fn text_mode_track_untrack_messages() {
-    let r = Repo::new();
-    r.branch("feat-a", 1);
-    r.branch("feat-b", 1);
-    let (code, out, _) = r.text(&["track", "feat-a", "--parent", "main"]);
-    assert_eq!(code, 0);
-    assert!(
-        out.starts_with("tracked `feat-a` on top of `main` (base "),
-        "{out}"
-    );
-    let (_, out, _) = r.text(&["track", "feat-b", "--parent", "feat-a"]);
-    assert!(
-        out.starts_with("tracked `feat-b` on top of `feat-a`"),
-        "{out}"
-    );
-    let (_, out, _) = r.text(&["track", "feat-b", "--parent", "feat-a"]);
-    assert!(out.starts_with("unchanged `feat-b`"), "{out}");
-    let (_, out, _) = r.text(&["track", "feat-b", "--parent", "main"]);
-    assert!(
-        out.starts_with("updated `feat-b`") && out.contains("needs a restack"),
-        "{out}"
-    );
-    let (code, out, _) = r.text(&["untrack", "feat-b"]);
-    assert_eq!((code, out.trim()), (0, "untracked `feat-b`"));
+fn outside_repo_is_not_a_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_gsmr"))
+        .args(["ls", "--json"])
+        .current_dir(dir.path())
+        .env("GIT_CEILING_DIRECTORIES", dir.path().parent().unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["error"]["code"], "not_a_repo");
 }
 
 #[test]
-fn text_mode_empty_ls_suggests_track() {
-    let r = Repo::new();
-    let (code, out, _) = r.text(&["ls"]);
-    assert_eq!(code, 0);
-    assert!(out.starts_with("main\n"), "{out}");
-    assert!(out.contains("no tracked branches"), "{out}");
-}
-
-#[test]
-fn text_mode_restack_reports_and_up_to_date() {
-    let r = Repo::new();
-    r.branch("feat-a", 1);
-    r.branch("feat-b", 1);
-    r.gsmr_ok(&["track", "feat-a", "--parent", "main"]);
-    r.gsmr_ok(&["track", "feat-b", "--parent", "feat-a"]);
-    let (code, out, _) = r.text(&["restack"]);
-    assert_eq!(code, 0);
-    assert!(out.contains("nothing to restack"), "{out}");
-    r.git(&["switch", "-q", "feat-a"]);
-    r.amend("a2");
-    r.git(&["switch", "-q", "feat-b"]);
-    let (code, out, _) = r.text(&["restack"]);
-    assert_eq!(code, 0);
-    assert!(out.contains("rewritten: feat-b"), "{out}");
+fn completions_work_outside_a_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_gsmr"))
+        .args(["completions", "bash"])
+        .current_dir(dir.path())
+        .env("GIT_CEILING_DIRECTORIES", dir.path().parent().unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let s = String::from_utf8_lossy(&out.stdout);
     assert!(
-        out.contains("push with: git push --force-with-lease origin feat-b"),
-        "{out}"
+        s.contains("_clap_complete_gsmr") && s.contains("COMPLETE"),
+        "{s}"
     );
-}
-
-#[test]
-fn text_mode_conflict_exits_two_and_continue_abort_messages() {
-    let r = Repo::new();
-    r.write_commit("f", "base\n", "add f");
-    r.branch("feat-a", 0);
-    r.write_commit("f", "a\n", "a changes f");
-    r.branch("feat-b", 0);
-    r.write_commit("f", "b\n", "b changes f");
-    r.gsmr_ok(&["track", "feat-a", "--parent", "main"]);
-    r.gsmr_ok(&["track", "feat-b", "--parent", "feat-a"]);
-    r.git(&["switch", "-q", "feat-a"]);
-    std::fs::write(r.path().join("f"), "a2\n").unwrap();
-    r.git(&["commit", "-q", "-a", "--amend", "-m", "a again"]);
-    r.git(&["switch", "-q", "feat-b"]);
-
-    let (code, out, _) = r.text(&["restack"]);
-    assert_eq!(code, 2);
-    assert!(
-        out.contains("conflict while rebasing `feat-b` onto `feat-a`"),
-        "{out}"
-    );
-    assert!(out.contains("b changes f"), "{out}");
-    assert!(out.contains("files:\n  f"), "{out}");
-    assert!(out.contains("gsmr continue"), "{out}");
-
-    let (code, out, _) = r.text(&["abort"]);
-    assert_eq!(code, 0);
-    assert!(
-        out.contains("aborted restack: rebase of `feat-b` cancelled"),
-        "{out}"
-    );
-    assert_eq!(r.text(&["abort"]).0, 1);
-}
-
-#[test]
-fn continue_and_abort_without_operation() {
-    let r = Repo::new();
-    assert_eq!(r.gsmr_err(&["continue"]), "no_operation");
-    assert_eq!(r.gsmr_err(&["abort"]), "no_operation");
 }

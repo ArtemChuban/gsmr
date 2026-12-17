@@ -1,7 +1,6 @@
 //! `GSMR_GIT` / `GSMR_GLAB` overrides and tool failures.
-mod common;
 
-use common::Repo;
+use crate::common::Repo;
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
 

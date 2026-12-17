@@ -1,0 +1,15 @@
+//! Integration tests, one module per command or concern.
+
+mod common;
+mod fixtures;
+
+mod binaries;
+mod cli;
+mod completion;
+mod ls;
+mod restack;
+mod resume;
+mod state;
+mod sync;
+mod track;
+mod untrack;

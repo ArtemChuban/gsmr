@@ -1,44 +1,163 @@
-mod common;
+//! `gsmr restack`: aligning branches onto their parents.
 
-use common::Repo;
+use crate::common::Repo;
+use crate::fixtures::{chain, names, short_chain};
 
-/// main -> feat-a (2 commits) -> feat-b (1 commit), checked out on feat-b.
-fn chain() -> Repo {
+#[test]
+fn text_mode_restack_reports_and_up_to_date() {
     let r = Repo::new();
-    r.branch("feat-a", 2);
+    r.branch("feat-a", 1);
     r.branch("feat-b", 1);
     r.gsmr_ok(&["track", "feat-a", "--parent", "main"]);
     r.gsmr_ok(&["track", "feat-b", "--parent", "feat-a"]);
-    r
-}
-
-fn names(v: &serde_json::Value) -> Vec<String> {
-    v.as_array()
-        .unwrap()
-        .iter()
-        .map(|x| x.as_str().unwrap().to_string())
-        .collect()
-}
-
-/// main(f) -> feat-a (f=a) -> feat-b (f=b) -> feat-c (g), amended feat-a so that
-/// feat-b conflicts. Checked out on feat-b.
-fn conflicting() -> Repo {
-    let r = Repo::new();
-    r.write_commit("f", "base\n", "add f");
-    r.branch("feat-a", 0);
-    r.write_commit("f", "a\n", "a changes f");
-    r.branch("feat-b", 0);
-    r.write_commit("f", "b\n", "b changes f");
-    r.branch("feat-c", 0);
-    r.write_commit("g", "c\n", "c adds g");
-    r.gsmr_ok(&["track", "feat-a", "--parent", "main"]);
-    r.gsmr_ok(&["track", "feat-b", "--parent", "feat-a"]);
-    r.gsmr_ok(&["track", "feat-c", "--parent", "feat-b"]);
+    let (code, out, _) = r.text(&["restack"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("nothing to restack"), "{out}");
     r.git(&["switch", "-q", "feat-a"]);
-    std::fs::write(r.path().join("f"), "a2\n").unwrap();
-    r.git(&["commit", "-q", "-a", "--amend", "-m", "a changes f again"]);
+    r.amend("a2");
     r.git(&["switch", "-q", "feat-b"]);
-    r
+    let (code, out, _) = r.text(&["restack"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("rewritten: feat-b"), "{out}");
+    assert!(
+        out.contains("push with: git push --force-with-lease origin feat-b"),
+        "{out}"
+    );
+}
+
+#[test]
+fn restack_all_covers_every_tree_and_restores_branch() {
+    let r = chain();
+    r.git(&["switch", "-q", "main"]);
+    r.branch("solo", 1);
+    r.gsmr_ok(&["track", "solo", "--parent", "main"]);
+    r.git(&["switch", "-q", "main"]);
+    r.commit("main 2");
+    r.git(&["switch", "-q", "feat-b"]);
+    let v = r.gsmr_ok(&["restack", "--all"]);
+    assert_eq!(names(&v["rewritten"]).len(), 3);
+    assert_eq!(r.current_branch(), "feat-b");
+    let main = r.rev("main");
+    assert_eq!(r.git(&["merge-base", "solo", "main"]), main);
+    assert_eq!(r.git(&["merge-base", "feat-a", "main"]), main);
+    let v = r.gsmr_ok(&["restack", "-a"]);
+    assert_eq!(v["status"], "up_to_date");
+}
+
+#[test]
+fn restack_default_scope_leaves_other_trees_alone() {
+    let r = chain();
+    r.git(&["switch", "-q", "main"]);
+    r.branch("solo", 1);
+    r.gsmr_ok(&["track", "solo", "--parent", "main"]);
+    let solo = r.rev("solo");
+    r.git(&["switch", "-q", "main"]);
+    r.commit("main 2");
+    r.git(&["switch", "-q", "feat-b"]);
+    r.gsmr_ok(&["restack"]);
+    assert_eq!(r.rev("solo"), solo);
+}
+
+#[test]
+fn restack_on_detached_head_needs_all() {
+    let r = chain();
+    r.git(&["switch", "-q", "--detach", "feat-b"]);
+    let (code, v) = r.gsmr(&["restack"]);
+    assert_eq!(code, 1);
+    assert!(v["error"]["message"].as_str().unwrap().contains("detached"));
+    assert_eq!(r.gsmr_code(&["restack", "--all"]), 0);
+    // still detached on the same commit afterwards
+    assert_eq!(r.git(&["branch", "--show-current"]), "");
+    assert_eq!(r.rev("HEAD"), r.rev("feat-b"));
+}
+
+#[test]
+fn restack_from_trunk_or_untracked_branch_is_not_tracked() {
+    let r = chain();
+    r.git(&["switch", "-q", "main"]);
+    assert_eq!(r.gsmr_err(&["restack"]), "not_tracked");
+    r.branch("loose", 0);
+    assert_eq!(r.gsmr_err(&["restack"]), "not_tracked");
+    r.gsmr_ok(&["restack", "--all"]);
+}
+
+#[test]
+fn restack_with_deleted_branch_reports_not_found_and_keeps_position() {
+    let r = chain();
+    r.git(&["switch", "-q", "feat-a"]);
+    r.amend("a2");
+    r.git(&["branch", "-q", "-D", "feat-b"]);
+    r.git(&["switch", "-q", "feat-a"]);
+    let (code, v) = r.gsmr(&["restack"]);
+    assert_eq!(code, 1);
+    assert_eq!(v["error"]["code"], "branch_not_found");
+    assert_eq!(r.current_branch(), "feat-a");
+    assert!(!r.path().join(".git/gsmr/op.json").exists());
+}
+
+#[test]
+fn restack_siblings_are_both_moved() {
+    let r = Repo::new();
+    r.branch("feat-a", 1);
+    r.branch("child-1", 1);
+    r.git(&["switch", "-q", "feat-a"]);
+    r.branch("child-2", 1);
+    r.gsmr_ok(&["track", "feat-a", "--parent", "main"]);
+    r.gsmr_ok(&["track", "child-1", "--parent", "feat-a"]);
+    r.gsmr_ok(&["track", "child-2", "--parent", "feat-a"]);
+    r.git(&["switch", "-q", "feat-a"]);
+    r.amend("a2");
+    let v = r.gsmr_ok(&["restack"]);
+    assert_eq!(names(&v["rewritten"]), ["child-1", "child-2"]);
+    for c in ["child-1", "child-2"] {
+        assert_eq!(r.rev(&format!("{c}~1")), r.rev("feat-a"));
+    }
+}
+
+#[test]
+fn restack_after_trunk_moves_rebases_whole_short_chain() {
+    let r = short_chain();
+    r.git(&["switch", "-q", "main"]);
+    r.write_commit("m", "1\n", "main change");
+    r.git(&["switch", "-q", "feat-b"]);
+    let v = r.gsmr_ok(&["restack"]);
+    assert_eq!(names(&v["rewritten"]), ["feat-a", "feat-b"]);
+    assert_eq!(r.rev("feat-a~1"), r.rev("main"));
+    assert_eq!(r.rev("feat-b~1"), r.rev("feat-a"));
+    let st = r.state_json();
+    assert_eq!(st["branches"]["feat-a"]["base"], r.rev("main"));
+    assert_eq!(st["branches"]["feat-b"]["base"], r.rev("feat-a"));
+}
+
+#[test]
+fn restack_is_blocked_by_dirty_tree_even_with_all() {
+    let r = chain();
+    r.write_commit("t", "1\n", "tracked file");
+    std::fs::write(r.path().join("t"), "2\n").unwrap();
+    assert_eq!(r.gsmr_err(&["restack", "--all"]), "dirty_worktree");
+}
+
+#[test]
+fn untracked_files_do_not_block_restack() {
+    let r = chain();
+    std::fs::write(r.path().join("scratch.txt"), "x").unwrap();
+    r.gsmr_ok(&["restack"]);
+}
+
+#[test]
+fn branch_checked_out_elsewhere_is_not_clobbered() {
+    let r = chain();
+    r.git(&["switch", "-q", "feat-a"]);
+    r.amend("a2");
+    r.git(&["switch", "-q", "main"]);
+    let wt = tempfile::tempdir().unwrap();
+    let p = wt.path().join("other");
+    r.git(&["worktree", "add", "-q", p.to_str().unwrap(), "feat-b"]);
+    r.git(&["switch", "-q", "feat-a"]);
+    let before = r.rev("feat-b");
+    assert_eq!(r.gsmr_err(&["restack"]), "branch_in_other_worktree");
+    assert_eq!(r.rev("feat-b"), before);
+    assert_eq!(r.current_branch(), "feat-a");
 }
 
 #[test]
@@ -158,92 +277,6 @@ fn lost_base_without_reflog_is_an_error() {
     r.git(&["switch", "-q", "feat-b"]);
     assert_eq!(r.gsmr_err(&["restack"]), "base_lost");
     assert_eq!(r.git(&["symbolic-ref", "--short", "HEAD"]), "feat-b");
-}
-
-#[test]
-fn conflict_then_continue() {
-    let r = conflicting();
-    let v = {
-        let (code, v) = r.gsmr(&["restack"]);
-        assert_eq!(code, 2, "{v}");
-        v
-    };
-    assert_eq!(v["ok"], false);
-    assert_eq!(v["status"], "conflict");
-    assert_eq!(v["operation"], "restack");
-    assert_eq!(v["branch"], "feat-b");
-    assert_eq!(v["onto"], "feat-a");
-    assert_eq!(names(&v["files"]), ["f"]);
-    assert_eq!(names(&v["remaining"]), ["feat-c"]);
-    assert_eq!(v["commit"]["subject"], "b changes f");
-    assert!(v["next"].as_str().unwrap().contains("gsmr continue"));
-    assert!(r.path().join(".git/gsmr/op.json").exists());
-
-    assert_eq!(r.gsmr_err(&["restack"]), "operation_in_progress");
-
-    // unresolved: stops again
-    let (code, v) = r.gsmr(&["continue"]);
-    assert_eq!(code, 2);
-    assert_eq!(v["status"], "conflict");
-
-    std::fs::write(r.path().join("f"), "resolved\n").unwrap();
-    r.git(&["add", "f"]);
-    let v = r.gsmr_ok(&["continue"]);
-    assert_eq!(v["status"], "restacked");
-    assert_eq!(names(&v["rewritten"]), ["feat-b", "feat-c"]);
-    assert_eq!(
-        v["push"],
-        "git push --force-with-lease origin feat-b feat-c"
-    );
-    assert!(!r.path().join(".git/gsmr/op.json").exists());
-    assert_eq!(r.git(&["symbolic-ref", "--short", "HEAD"]), "feat-b");
-    assert_eq!(r.git(&["rev-parse", "feat-b~1"]), r.rev("feat-a"));
-    assert_eq!(r.git(&["rev-parse", "feat-c~1"]), r.rev("feat-b"));
-    let log = r.gsmr_ok(&["ls"]);
-    assert_eq!(log["tree"][0]["children"][0]["status"], "ok");
-    assert_eq!(log["tree"][0]["children"][0]["children"][0]["status"], "ok");
-}
-
-#[test]
-fn second_conflict_after_continue_is_reported() {
-    let r = conflicting();
-    // make feat-c conflict with the resolved feat-b too
-    r.git(&["switch", "-q", "feat-c"]);
-    r.git(&["reset", "-q", "--hard", "HEAD~1"]);
-    r.write_commit("f", "c\n", "c changes f");
-    r.git(&["switch", "-q", "feat-b"]);
-    let (code, v) = r.gsmr(&["restack"]);
-    assert_eq!(code, 2, "{v}");
-    assert_eq!(v["branch"], "feat-b");
-    std::fs::write(r.path().join("f"), "resolved\n").unwrap();
-    r.git(&["add", "f"]);
-    let (code, v) = r.gsmr(&["continue"]);
-    assert_eq!(code, 2, "{v}");
-    assert_eq!(v["branch"], "feat-c");
-    assert!(names(&v["remaining"]).is_empty());
-    std::fs::write(r.path().join("f"), "resolved again\n").unwrap();
-    r.git(&["add", "f"]);
-    let v = r.gsmr_ok(&["continue"]);
-    assert_eq!(names(&v["rewritten"]), ["feat-b", "feat-c"]);
-}
-
-#[test]
-fn conflict_then_abort() {
-    let r = conflicting();
-    let (b, c) = (r.rev("feat-b"), r.rev("feat-c"));
-    let (code, _) = r.gsmr(&["restack"]);
-    assert_eq!(code, 2);
-    let v = r.gsmr_ok(&["abort"]);
-    assert_eq!(v["status"], "aborted");
-    assert!(!r.path().join(".git/gsmr/op.json").exists());
-    assert_eq!(r.git(&["symbolic-ref", "--short", "HEAD"]), "feat-b");
-    assert_eq!((r.rev("feat-b"), r.rev("feat-c")), (b, c));
-    assert_eq!(
-        r.gsmr_ok(&["ls"])["tree"][0]["children"][0]["status"],
-        "needs-restack"
-    );
-    assert_eq!(r.gsmr_err(&["abort"]), "no_operation");
-    assert_eq!(r.gsmr_err(&["continue"]), "no_operation");
 }
 
 #[test]
