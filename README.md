@@ -13,7 +13,7 @@ gsmr only does what `git` and `glab` cannot. It remembers which branch sits on t
 ## Install
 
 ```bash
-cargo install --git https://github.com/ArtemChuban/gsmr --tag v0.2.1 --locked
+cargo install --git https://github.com/ArtemChuban/gsmr --tag v0.2.2 --locked
 ```
 
 From a local checkout:
