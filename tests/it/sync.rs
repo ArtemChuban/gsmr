@@ -661,3 +661,51 @@ fn sync_push_pushes_rewritten_branches() {
         assert_eq!(r.rev(&format!("origin/{b}")), r.rev(b), "{b}");
     }
 }
+
+/// main -> a -> b, a is merged on the remote and has no local branch at all.
+#[test]
+fn merged_branch_missing_locally_is_untracked_and_children_follow() {
+    let r = chain3("c");
+    r.git(&["switch", "-q", "main"]);
+    r.git(&["branch", "-q", "-D", "a"]);
+    r.git(&["switch", "-q", "c"]);
+    fake_mr(&r, 11, "merged", "a", "main");
+    fake_mr(&r, 12, "opened", "b", "a");
+    fake_mr(&r, 13, "opened", "c", "b");
+    // a was squash-merged upstream
+    let up = r.upstream();
+    up.write_commit("fa", "x\n", "a (squashed)");
+    up.git(&["push", "-q", "origin", "main"]);
+    let v = r.gsmr_ok(&["sync"]);
+    assert_eq!(v["status"], "synced");
+    assert_eq!(names(&v["merged"]), ["a"]);
+    assert_eq!(v["deleted"].as_array().unwrap().len(), 0);
+    assert_eq!(v["reparented"][0]["branch"], "b");
+    assert_eq!(v["reparented"][0]["parent"], "main");
+    assert_eq!(names(&v["rewritten"]), ["b", "c"]);
+    assert!(
+        r.glab_calls()
+            .contains(&"mr update 12 --target-branch main".to_string()),
+        "{:?}",
+        r.glab_calls()
+    );
+    let ls = r.gsmr_ok(&["ls", "--all"]);
+    assert_eq!(ls["tree"][0]["name"], "b");
+    assert_eq!(ls["tree"][0]["parent"], "main");
+    assert_eq!(ls["tree"][0]["status"], "ok");
+    assert_eq!(ls["tree"][0]["children"][0]["name"], "c");
+}
+
+#[test]
+fn missing_branch_with_open_mr_is_still_an_error() {
+    let r = chain3("c");
+    r.git(&["switch", "-q", "main"]);
+    r.git(&["branch", "-q", "-D", "a"]);
+    r.git(&["switch", "-q", "c"]);
+    fake_mr(&r, 11, "opened", "a", "main");
+    fake_mr(&r, 12, "opened", "b", "a");
+    fake_mr(&r, 13, "opened", "c", "b");
+    let (code, _, err) = r.text(&["sync"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("does not exist in git"), "{err}");
+}

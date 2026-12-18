@@ -31,18 +31,18 @@ pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
     let mut merged: Vec<String> = Vec::new();
     let mut mrs: Vec<(String, u32)> = Vec::new();
     for name in &scope {
-        let Some(tip) = git.rev_parse(&format!("refs/heads/{name}"))? else {
-            continue; // missing in git: the rebase step reports it
-        };
+        let tip = git.rev_parse(&format!("refs/heads/{name}"))?;
         let br = &st.branches[name];
         let mr = find_mr(ctx, br.mr, name)?;
         if let Some(m) = &mr {
             mrs.push((name.clone(), m.iid));
         }
-        let is_merged = match &mr {
-            Some(m) => m.state == "merged",
+        let is_merged = match (&mr, &tip) {
+            (Some(m), _) => m.state == "merged",
             // without an MR: its own commits are already in the trunk
-            None => tip != br.base && git.is_ancestor(&tip, &trunk_tip)?,
+            (None, Some(tip)) => *tip != br.base && git.is_ancestor(tip, &trunk_tip)?,
+            // missing in git and no MR: the rebase step reports it
+            (None, None) => false,
         };
         if is_merged {
             merged.push(name.clone());
@@ -213,6 +213,9 @@ pub fn finish(ctx: &Ctx, st: &mut State, op: &Op) -> Result<Out> {
     let mut deleted = Vec::new();
     let mut not_deleted: Vec<(String, String)> = Vec::new();
     for (name, parent) in &op.sync.merged {
+        if !git.ref_exists(&format!("refs/heads/{name}"))? {
+            continue; // never existed locally, nothing to delete
+        }
         if git.current_branch()?.as_deref() == Some(name) {
             let switched = if *parent == st.trunk {
                 if git.ref_exists(&format!("refs/heads/{parent}"))? {

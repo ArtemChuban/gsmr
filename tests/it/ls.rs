@@ -248,3 +248,17 @@ fn all_has_short_flag() {
     assert_eq!(r.gsmr_ok(&["ls", "-a"]), r.gsmr_ok(&["ls", "--all"]));
     r.gsmr_ok(&["restack", "-a"]);
 }
+
+#[test]
+fn remote_lookup_covers_missing_branches() {
+    let r = glab_stack();
+    r.gsmr_ok(&["track", "feat-a", "--parent", "main"]);
+    r.gsmr_ok(&["track", "feat-b", "--parent", "feat-a"]);
+    r.git(&["switch", "-q", "main"]);
+    r.git(&["branch", "-q", "-D", "feat-b"]);
+    crate::fixtures::fake_mr(&r, 7, "merged", "feat-b", "main");
+    let v = r.gsmr_ok(&["ls", "--all", "--remote"]);
+    let b = &v["tree"][0]["children"][0];
+    assert_eq!(b["status"], "missing");
+    assert_eq!(b["remote"]["state"], "merged");
+}

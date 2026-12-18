@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `sync` now detects a merged MR for a tracked branch that has no local git branch: it is untracked and its children are re-parented. `ls --remote` shows the MR status of such branches too.
+
 ## 0.2.0
 
 ### Added

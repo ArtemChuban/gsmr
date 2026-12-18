@@ -118,9 +118,7 @@ fn fill_urls(nodes: &mut [Node], project: Option<&str>) {
 
 fn names(nodes: &[Node], out: &mut Vec<String>) {
     for n in nodes {
-        if n.status != Status::Missing {
-            out.push(n.name.clone());
-        }
+        out.push(n.name.clone());
         names(&n.children, out);
     }
 }
@@ -575,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn names_skips_missing_branches() {
+    fn names_includes_missing_branches() {
         let tree = vec![node(
             "a",
             Status::Ok,
@@ -589,6 +587,6 @@ mod tests {
         )];
         let mut out = vec![];
         names(&tree, &mut out);
-        assert_eq!(out, ["a", "c"]);
+        assert_eq!(out, ["a", "m", "c"]);
     }
 }
