@@ -262,3 +262,58 @@ fn remote_lookup_covers_missing_branches() {
     assert_eq!(b["status"], "missing");
     assert_eq!(b["remote"]["state"], "merged");
 }
+
+#[test]
+fn ls_remote_uses_one_graphql_call_for_the_stack() {
+    let r = Repo::new().with_glab();
+    r.git(&[
+        "remote",
+        "add",
+        "origin",
+        "git@gitlab.example.com:grp/proj.git",
+    ]);
+    r.branch("feat-a", 1);
+    r.branch("feat-b", 1);
+    r.gsmr_ok(&["track", "feat-a", "--parent", "main"]);
+    r.gsmr_ok(&["track", "feat-b", "--parent", "main"]);
+    r.fake_graphql(
+        r#"{"data":{"project":{
+        "byIid":{"nodes":[]},
+        "byBranch":{"nodes":[
+          {"iid":"7","state":"opened","draft":true,"sourceBranch":"feat-a","targetBranch":"main",
+           "detailedMergeStatus":"CI_STILL_RUNNING","webUrl":"https://gitlab.example.com/grp/proj/-/merge_requests/7",
+           "headPipeline":{"status":"RUNNING"}}]}}}}"#,
+    );
+    let v = r.gsmr_ok(&["ls", "--remote", "--all"]);
+    let nodes = v["tree"].as_array().unwrap();
+    let a = nodes.iter().find(|n| n["name"] == "feat-a").unwrap();
+    assert_eq!(a["mr"], 7);
+    assert_eq!(a["remote"]["state"], "opened");
+    assert_eq!(a["remote"]["draft"], true);
+    assert_eq!(a["remote"]["merge_status"], "ci_still_running");
+    assert_eq!(a["remote"]["pipeline"], "running");
+    let b = nodes.iter().find(|n| n["name"] == "feat-b").unwrap();
+    assert!(b.get("remote").is_none());
+    let calls = r.glab_calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].starts_with("api graphql"), "{calls:?}");
+    assert_eq!(r.state_json()["branches"]["feat-a"]["mr"], 7);
+}
+
+#[test]
+fn ls_remote_falls_back_when_graphql_fails() {
+    let r = Repo::new().with_glab();
+    r.git(&[
+        "remote",
+        "add",
+        "origin",
+        "git@gitlab.example.com:grp/proj.git",
+    ]);
+    r.branch("feat-a", 1);
+    r.gsmr_ok(&["track", "feat-a", "--parent", "main"]);
+    let m = r#"{"iid":5,"state":"opened","source_branch":"feat-a","target_branch":"main"}"#;
+    r.fake_mr_list("feat-a", &format!("[{m}]"));
+    r.fake_mr_view(5, m);
+    let v = r.gsmr_ok(&["ls", "--remote"]);
+    assert_eq!(v["tree"][0]["mr"], 5);
+}

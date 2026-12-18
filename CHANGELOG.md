@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `ls --remote` fetches the merge requests of the whole stack with one GraphQL request instead of running `glab` for every branch. It falls back to per-branch lookups when the project cannot be determined from `origin` or the request fails.
+
 ## 0.2.1
 
 ### Fixed

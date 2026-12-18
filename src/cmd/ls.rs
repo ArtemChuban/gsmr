@@ -49,9 +49,52 @@ struct Node {
     children: Vec<Node>,
 }
 
+/// Merge requests of the given branches. With a known project they come from one
+/// GraphQL request; whatever it does not answer (or everything, if it fails) is
+/// looked up branch by branch.
+fn fetch_remote(
+    ctx: &Ctx,
+    st: &State,
+    names: &[String],
+    project: Option<&str>,
+) -> Result<HashMap<String, Mr>> {
+    let Some(path) = project.and_then(project_path) else {
+        return fetch_each(ctx, st, names);
+    };
+    let iids: Vec<u32> = names.iter().filter_map(|n| st.branches[n].mr).collect();
+    let uncached: Vec<String> = names
+        .iter()
+        .filter(|n| st.branches[*n].mr.is_none())
+        .cloned()
+        .collect();
+    let Ok(batch) = ctx.glab.mrs_batch(path, &iids, &uncached) else {
+        return fetch_each(ctx, st, names);
+    };
+    let mut found = HashMap::new();
+    let mut rest = Vec::new();
+    for name in names {
+        let mr = match st.branches[name].mr {
+            Some(iid) => batch.by_iid.iter().find(|m| m.iid == iid),
+            None => batch.by_branch.iter().find(|m| &m.source_branch == name),
+        };
+        match (mr, st.branches[name].mr) {
+            (Some(mr), _) => {
+                found.insert(name.clone(), mr.clone());
+            }
+            // a cached MR the batch did not return: let the single lookup decide
+            (None, Some(_)) => rest.push(name.clone()),
+            (None, None) => {}
+        }
+    }
+    if !rest.is_empty() {
+        found.extend(fetch_each(ctx, st, &rest)?);
+    }
+    Ok(found)
+}
+
 /// Merge requests of the given branches, looked up in parallel. A cached IID is
 /// viewed directly; otherwise the open MR of the source branch is searched.
-fn fetch_remote(ctx: &Ctx, st: &State, names: &[String]) -> Result<HashMap<String, Mr>> {
+fn fetch_each(ctx: &Ctx, st: &State, names: &[String]) -> Result<HashMap<String, Mr>> {
     let results: Vec<(String, Result<Option<Mr>>)> = std::thread::scope(|s| {
         let handles: Vec<_> = names
             .iter()
@@ -372,6 +415,14 @@ fn project_url(origin: &str) -> Option<String> {
     Some(format!("https://{host}/{}", path.trim_start_matches('/')))
 }
 
+/// `group/project` of a `https://host/group/project` URL.
+fn project_path(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://")?;
+    rest.split_once('/')
+        .map(|(_, p)| p)
+        .filter(|p| !p.is_empty())
+}
+
 fn mr_url(project: &str, iid: u32) -> String {
     format!("{project}/-/merge_requests/{iid}")
 }
@@ -392,7 +443,7 @@ pub fn run(ctx: &Ctx, all: bool, remote: bool, color: ColorMode) -> Result<Out> 
     if remote {
         let mut listed = Vec::new();
         names(&tree, &mut listed);
-        let mrs = fetch_remote(ctx, &st, &listed)?;
+        let mrs = fetch_remote(ctx, &st, &listed, project.as_deref())?;
         attach(&mut tree, &mrs);
         fill_urls(&mut tree, project.as_deref());
         cache_mrs(ctx, &mrs)?;

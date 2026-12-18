@@ -52,6 +52,78 @@ impl Mr {
     }
 }
 
+#[derive(Deserialize)]
+struct GqlPipeline {
+    status: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlMr {
+    iid: String,
+    state: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    source_branch: String,
+    #[serde(default)]
+    target_branch: String,
+    detailed_merge_status: Option<String>,
+    head_pipeline: Option<GqlPipeline>,
+    web_url: Option<String>,
+}
+
+impl GqlMr {
+    /// GraphQL enums are upper case; the REST API (and the rest of gsmr) uses lower case.
+    fn into_mr(self) -> Option<Mr> {
+        Some(Mr {
+            iid: self.iid.parse().ok()?,
+            state: self.state.to_lowercase(),
+            draft: self.draft,
+            work_in_progress: false,
+            source_branch: self.source_branch,
+            target_branch: self.target_branch,
+            detailed_merge_status: self.detailed_merge_status.map(|s| s.to_lowercase()),
+            head_pipeline: self.head_pipeline.map(|p| Pipeline {
+                status: p.status.to_lowercase(),
+            }),
+            pipeline: None,
+            web_url: self.web_url,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct GqlNodes {
+    nodes: Vec<GqlMr>,
+}
+
+#[derive(Deserialize)]
+struct GqlProject {
+    #[serde(rename = "byIid")]
+    by_iid: GqlNodes,
+    #[serde(rename = "byBranch")]
+    by_branch: GqlNodes,
+}
+
+#[derive(Deserialize)]
+struct GqlData {
+    project: Option<GqlProject>,
+}
+
+#[derive(Deserialize)]
+struct GqlReply {
+    data: Option<GqlData>,
+}
+
+/// Merge requests fetched in one GraphQL request.
+pub struct MrBatch {
+    /// The requested IIDs.
+    pub by_iid: Vec<Mr>,
+    /// The open MRs of the requested source branches.
+    pub by_branch: Vec<Mr>,
+}
+
 impl Glab {
     pub fn new() -> Glab {
         Glab {
@@ -127,6 +199,45 @@ impl Glab {
         let id = iid.to_string();
         self.run(&["mr", "update", id.as_str(), "--target-branch", target])
             .map(|_| ())
+    }
+
+    /// MRs by IID and open MRs by source branch of `project` (`group/name`), in a
+    /// single `glab api graphql` call.
+    pub fn mrs_batch(&self, project: &str, iids: &[u32], branches: &[String]) -> Result<MrBatch> {
+        let lit = |s: &str| serde_json::to_string(s).expect("string literal");
+        let iids = iids
+            .iter()
+            .map(|i| lit(&i.to_string()))
+            .collect::<Vec<_>>()
+            .join(",");
+        let branches = branches
+            .iter()
+            .map(|b| lit(b))
+            .collect::<Vec<_>>()
+            .join(",");
+        let fields = "nodes { iid state draft sourceBranch targetBranch detailedMergeStatus \
+                      webUrl headPipeline { status } }";
+        let query = format!(
+            "query {{ project(fullPath: {}) {{ \
+             byIid: mergeRequests(iids: [{iids}], first: 100) {{ {fields} }} \
+             byBranch: mergeRequests(sourceBranches: [{branches}], state: opened, first: 100) \
+             {{ {fields} }} }} }}",
+            lit(project)
+        );
+        let query_arg = format!("query={query}");
+        let args = ["api", "graphql", "-f", query_arg.as_str()];
+        let text = self.run(&args)?;
+        let reply: GqlReply = Self::parse(&args, &text)?;
+        let project = reply
+            .data
+            .and_then(|d| d.project)
+            .ok_or_else(|| Error::GlabFailed(format!("project {project} not found")))?;
+        let conv =
+            |n: GqlNodes| -> Vec<Mr> { n.nodes.into_iter().filter_map(GqlMr::into_mr).collect() };
+        Ok(MrBatch {
+            by_iid: conv(project.by_iid),
+            by_branch: conv(project.by_branch),
+        })
     }
 
     pub fn mr_view(&self, iid: u32) -> Result<Mr> {

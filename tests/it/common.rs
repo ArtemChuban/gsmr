@@ -36,6 +36,9 @@ impl Repo {
             r#"#!/bin/sh
 d="$(dirname "$0")"
 echo "$*" >> "$d/calls.log"
+if [ "$1" = api ]; then
+  if [ -f "$d/graphql.json" ]; then cat "$d/graphql.json"; exit 0; else echo "graphql failed" >&2; exit 1; fi
+fi
 [ "$1" = mr ] || exit 1
 case "$2" in
   list)
@@ -107,6 +110,11 @@ esac
             json,
         )
         .unwrap();
+    }
+
+    /// Reply of the fake `glab api graphql`; without it that call fails.
+    pub fn fake_graphql(&self, json: &str) {
+        std::fs::write(self.fake_dir().join("graphql.json"), json).unwrap();
     }
 
     pub fn fake_mr_view(&self, iid: u32, json: &str) {
