@@ -45,6 +45,15 @@ pub enum Error {
     State(String),
     #[error("{0}")]
     GitFailed(String),
+    /// `source` stopped an operation that had already changed something.
+    #[error("{source}")]
+    Partial {
+        source: Box<Error>,
+        /// Branches rewritten before the failure.
+        rewritten: Vec<String>,
+        /// Merged branches that are no longer tracked but still exist in git.
+        merged_not_deleted: Vec<String>,
+    },
 }
 
 impl Error {
@@ -68,6 +77,7 @@ impl Error {
             Error::GlabFailed(_) => "glab_failed",
             Error::State(_) => "state_error",
             Error::GitFailed(_) => "git_failed",
+            Error::Partial { source, .. } => source.code(),
         }
     }
 
@@ -105,6 +115,7 @@ impl Error {
                 "check that `glab` is installed and authenticated (`glab auth status`) and that the repository has a GitLab remote".into()
             }
             Error::State(_) | Error::GitFailed(_) => return None,
+            Error::Partial { source, .. } => return source.hint(),
         })
     }
 }

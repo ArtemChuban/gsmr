@@ -75,7 +75,7 @@ pub struct Current {
     pub old_tip: String,
 }
 
-/// Extra data of an interrupted `sync`.
+/// Extra data of an interrupted `sync` (`restack` only fills `scope`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SyncData {
     /// `(merged branch, nearest surviving parent)`: already untracked, the git
@@ -89,7 +89,11 @@ pub struct SyncData {
     /// `(old, new)`: the remote default branch was renamed and the stored trunk followed it.
     #[serde(default)]
     pub trunk_changed: Option<(String, String)>,
-    /// Branches that take part in the sync (their MRs get retargeted).
+    /// Problems found before the rebase, reported at the end.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    /// Branches that take part in the operation: `sync` retargets their MRs, and
+    /// the ones that differ from the remote are pushed.
     pub scope: Vec<String>,
 }
 
@@ -282,6 +286,7 @@ mod tests {
             updated: vec!["y".into()],
             push: false,
             sync: SyncData {
+                warnings: vec![],
                 merged: vec![("m".into(), "main".into())],
                 reparented: vec![("b".into(), "main".into())],
                 trunk_updated: true,

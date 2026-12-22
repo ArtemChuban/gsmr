@@ -66,7 +66,11 @@ pub fn mr_json(iid: u32, state: &str, source: &str, target: &str) -> String {
 }
 
 pub fn fake_mr(r: &Repo, iid: u32, state: &str, source: &str, target: &str) {
-    let m = mr_json(iid, state, source, target);
+    let mut m = mr_json(iid, state, source, target);
+    // GitLab reports the head commit of the source branch
+    if !r.git(&["branch", "--list", source]).is_empty() {
+        m = m.replace("}", &format!(r#","sha":"{}"}}"#, r.rev(source)));
+    }
     r.fake_mr_list(source, &format!("[{m}]"));
     r.fake_mr_view(iid, &m);
 }

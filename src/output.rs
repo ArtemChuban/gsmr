@@ -41,9 +41,34 @@ pub fn render(json_mode: bool, res: Result<Out, Error>) -> i32 {
                 if let Some(h) = e.hint() {
                     err["hint"] = Value::String(h);
                 }
+                if let Error::Partial {
+                    rewritten,
+                    merged_not_deleted,
+                    ..
+                } = &e
+                {
+                    err["rewritten"] = json!(rewritten);
+                    err["merged_not_deleted"] = json!(merged_not_deleted);
+                }
                 println!("{}", json!({ "ok": false, "error": err }));
             } else {
                 eprintln!("error: {e}");
+                if let Error::Partial {
+                    rewritten,
+                    merged_not_deleted,
+                    ..
+                } = &e
+                {
+                    if !rewritten.is_empty() {
+                        eprintln!("already rewritten: {}", rewritten.join(", "));
+                    }
+                    if !merged_not_deleted.is_empty() {
+                        eprintln!(
+                            "merged branches left in git (no longer tracked): {}",
+                            merged_not_deleted.join(", ")
+                        );
+                    }
+                }
                 if let Some(h) = e.hint() {
                     eprintln!("hint: {h}");
                 }

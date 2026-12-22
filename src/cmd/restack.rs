@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde_json::{Value, json};
 
 use super::{Ctx, short};
@@ -5,9 +7,13 @@ use crate::error::{Error, Result};
 use crate::git::Git;
 use crate::graph;
 use crate::output::Out;
-use crate::state::{Current, Op, State};
+use crate::state::{Branch, Current, Op, State, SyncData};
 
 const REBASE: [&str; 3] = ["-c", "rebase.updateRefs=false", "rebase"];
+
+/// The lease alone does not protect commits of others that were already fetched
+/// (`sync` fetches first); `--force-if-includes` does.
+const PUSH_FLAGS: [&str; 2] = ["--force-with-lease", "--force-if-includes"];
 
 pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
     ctx.require_idle_and_clean()?;
@@ -17,16 +23,20 @@ pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
 
     let original = git.current_branch()?;
     let queue = select_scope(&st, all, &original, "restack")?;
+    preflight(ctx, &st, &queue, false)?;
     let mut op = Op {
         operation: "restack".into(),
         original,
         original_sha: git.run(&["rev-parse", "HEAD"])?,
         current: None,
+        sync: SyncData {
+            scope: queue.clone(),
+            ..Default::default()
+        },
         queue,
         rewritten: vec![],
         updated: vec![],
         push,
-        sync: Default::default(),
     };
     drive(ctx, &mut st, &mut op)
 }
@@ -65,45 +75,86 @@ pub fn drive(ctx: &Ctx, st: &mut State, op: &mut Op) -> Result<Out> {
                 finish_restack(ctx, st, op)
             };
             ctx.store.clear_op()?;
-            out
+            out.map_err(|e| partial(&ctx.git, op, e))
         }
         Err(e) => {
             // fail without leaving the user on a random branch
             restore_original(&ctx.git, op);
             let _ = ctx.store.clear_op();
-            Err(e)
+            Err(partial(&ctx.git, op, e))
         }
     }
 }
 
-/// Pushes the rewritten branches if `--push` was given. Returns whether it pushed.
-pub fn push_rewritten(ctx: &Ctx, st: &State, op: &Op) -> Result<bool> {
-    if !op.push || op.rewritten.is_empty() {
+/// Adds what was already done to an error that stopped the operation midway.
+fn partial(git: &Git, op: &Op, e: Error) -> Error {
+    let merged_not_deleted: Vec<String> = op
+        .sync
+        .merged
+        .iter()
+        .map(|(b, _)| b.clone())
+        .filter(|b| git.ref_exists(&format!("refs/heads/{b}")).unwrap_or(false))
+        .collect();
+    if op.rewritten.is_empty() && merged_not_deleted.is_empty() {
+        return e;
+    }
+    Error::Partial {
+        source: Box::new(e),
+        rewritten: op.rewritten.clone(),
+        merged_not_deleted,
+    }
+}
+
+/// Branches to push after the operation: the rewritten ones and those already on the
+/// remote whose local version has something new (e.g. an amended parent). Without the
+/// latter the MRs of their children would show foreign commits.
+pub fn unpushed(git: &Git, st: &State, op: &Op) -> Result<Vec<String>> {
+    // `op.json` of older versions has no scope for `restack`
+    let scope = if op.sync.scope.is_empty() {
+        &op.rewritten
+    } else {
+        &op.sync.scope
+    };
+    let mut out = Vec::new();
+    for name in scope {
+        let Some(tip) = git.rev_parse(&format!("refs/heads/{name}"))? else {
+            continue;
+        };
+        let rewritten = op.rewritten.contains(name);
+        let needed = match git.rev_parse(&format!("refs/remotes/{}/{name}", st.remote))? {
+            None => rewritten,
+            Some(remote) => remote != tip && (rewritten || !git.is_ancestor(&tip, &remote)?),
+        };
+        if needed {
+            out.push(name.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// Pushes the branches if `--push` was given. Returns whether it pushed.
+pub fn push_branches(ctx: &Ctx, st: &State, op: &Op, branches: &[String]) -> Result<bool> {
+    if !op.push || branches.is_empty() {
         return Ok(false);
     }
-    let mut args = vec!["push", "--force-with-lease", st.remote.as_str()];
-    args.extend(op.rewritten.iter().map(String::as_str));
+    let mut args = vec!["push"];
+    args.extend(PUSH_FLAGS);
+    args.push(&st.remote);
+    args.extend(branches.iter().map(String::as_str));
     ctx.git.run(&args).map_err(|e| {
         Error::GitFailed(format!(
-            "branches were rewritten, but the push failed ({e}); retry with: {}",
-            push_command(st, &op.rewritten).unwrap_or_default()
+            "everything is done locally, but the push failed ({e}); if a branch was rejected, \
+             somebody else has pushed to it: integrate their commits first; then retry with: {}",
+            push_command(st, branches).unwrap_or_default()
         ))
     })?;
     Ok(true)
 }
 
 fn finish_restack(ctx: &Ctx, st: &State, op: &Op) -> Result<Out> {
-    let mut out = finished(st, op);
-    if push_rewritten(ctx, st, op)? {
-        out.json["pushed"] = json!(op.rewritten);
-        out.json["push"] = Value::Null;
-        if let Some(i) = out.text.rfind("push with: ") {
-            out.text.truncate(i);
-        }
-        out.text
-            .push_str(&format!("pushed: {}", op.rewritten.join(", ")));
-    }
-    Ok(out)
+    let branches = unpushed(&ctx.git, st, op)?;
+    let pushed = push_branches(ctx, st, op, &branches)?;
+    Ok(finished(st, op, &branches, pushed))
 }
 
 fn drive_inner(ctx: &Ctx, st: &mut State, op: &mut Op) -> Result<Option<Out>> {
@@ -135,32 +186,34 @@ pub fn restore_original(git: &Git, op: &Op) {
 pub fn push_command(st: &State, branches: &[String]) -> Option<String> {
     (!branches.is_empty()).then(|| {
         format!(
-            "git push --force-with-lease {} {}",
+            "git push {} {} {}",
+            PUSH_FLAGS.join(" "),
             st.remote,
             branches.join(" ")
         )
     })
 }
 
-pub fn finished(st: &State, op: &Op) -> Out {
-    let push = push_command(st, &op.rewritten);
+fn finished(st: &State, op: &Op, branches: &[String], pushed: bool) -> Out {
+    let push = push_command(st, branches).filter(|_| !pushed);
     let changed = !op.rewritten.is_empty() || !op.updated.is_empty();
-    let mut text = String::new();
+    let mut lines: Vec<String> = Vec::new();
     if !changed {
-        text.push_str("nothing to restack: all branches are aligned");
-    } else {
-        if !op.rewritten.is_empty() {
-            text.push_str(&format!("rewritten: {}\n", op.rewritten.join(", ")));
-        }
-        if !op.updated.is_empty() {
-            text.push_str(&format!(
-                "base updated without rewriting: {}\n",
-                op.updated.join(", ")
-            ));
-        }
-        if let Some(p) = &push {
-            text.push_str(&format!("push with: {p}"));
-        }
+        lines.push("nothing to restack: all branches are aligned".into());
+    }
+    if !op.rewritten.is_empty() {
+        lines.push(format!("rewritten: {}", op.rewritten.join(", ")));
+    }
+    if !op.updated.is_empty() {
+        lines.push(format!(
+            "base updated without rewriting: {}",
+            op.updated.join(", ")
+        ));
+    }
+    if pushed {
+        lines.push(format!("pushed: {}", branches.join(", ")));
+    } else if let Some(p) = &push {
+        lines.push(format!("push with: {p}"));
     }
     Out::new(
         json!({
@@ -169,9 +222,9 @@ pub fn finished(st: &State, op: &Op) -> Out {
             "rewritten": op.rewritten,
             "updated": op.updated,
             "push": push,
-            "pushed": [],
+            "pushed": if pushed { json!(branches) } else { json!([]) },
         }),
-        text,
+        lines.join("\n"),
     )
 }
 
@@ -232,26 +285,74 @@ enum Aligned {
     Conflict(Current),
 }
 
+/// Finds everything that would stop the rebase of `queue` (other than conflicts)
+/// before any branch is touched: missing branches, branches checked out in other
+/// worktrees, lost bases. `queue` lists parents before children.
+pub fn preflight(ctx: &Ctx, st: &State, queue: &[String], remote_trunk: bool) -> Result<()> {
+    let git = &ctx.git;
+    let mut moving: HashSet<&str> = HashSet::new();
+    for name in queue {
+        let t = tips(ctx, st, name, remote_trunk)?;
+        let br = &st.branches[name];
+        let moves = moving.contains(br.parent.as_str())
+            || (t.parent != br.base && !git.is_ancestor(&t.parent, &t.branch)?);
+        if moves {
+            rebase_base(git, name, br, &t)?;
+            ensure_not_in_other_worktree(git, name)?;
+            moving.insert(name);
+        }
+    }
+    Ok(())
+}
+
+struct Tips {
+    branch: String,
+    parent: String,
+    parent_ref: String,
+}
+
 /// `remote_trunk`: branches on the trunk are aligned with `<remote>/<trunk>` (sync)
 /// instead of the local trunk branch.
-fn align(ctx: &Ctx, st: &mut State, name: &str, remote_trunk: bool) -> Result<Aligned> {
+fn tips(ctx: &Ctx, st: &State, name: &str, remote_trunk: bool) -> Result<Tips> {
     let git = &ctx.git;
-    let Some(br) = st.branches.get(name).cloned() else {
+    let Some(br) = st.branches.get(name) else {
         return Err(Error::NotTracked(name.to_string()));
     };
-    let bref = format!("refs/heads/{name}");
-    let tip = git
-        .rev_parse(&bref)?
+    let branch = git
+        .rev_parse(&format!("refs/heads/{name}"))?
         .ok_or_else(|| Error::BranchNotFound(name.to_string()))?;
-    let pref = if remote_trunk && br.parent == st.trunk {
+    let parent_ref = if remote_trunk && br.parent == st.trunk {
         remote_trunk_ref(st)
     } else {
         st.branch_ref(git, &br.parent)?
             .ok_or_else(|| Error::BranchNotFound(br.parent.clone()))?
     };
-    let ptip = git
-        .rev_parse(&pref)?
+    let parent = git
+        .rev_parse(&parent_ref)?
         .ok_or_else(|| Error::BranchNotFound(br.parent.clone()))?;
+    Ok(Tips {
+        branch,
+        parent,
+        parent_ref,
+    })
+}
+
+/// The commit after which the branch's own commits start.
+fn rebase_base(git: &Git, name: &str, br: &Branch, t: &Tips) -> Result<String> {
+    if git.is_ancestor(&br.base, &t.branch)? {
+        return Ok(br.base.clone());
+    }
+    recover_base(git, &t.parent_ref, &t.branch)?.ok_or_else(|| Error::BaseLost {
+        branch: name.to_string(),
+        parent: br.parent.clone(),
+    })
+}
+
+fn align(ctx: &Ctx, st: &mut State, name: &str, remote_trunk: bool) -> Result<Aligned> {
+    let git = &ctx.git;
+    let t = tips(ctx, st, name, remote_trunk)?;
+    let br = st.branches[name].clone();
+    let (tip, ptip) = (t.branch.clone(), t.parent.clone());
 
     if ptip == br.base {
         return Ok(Aligned::Nothing);
@@ -261,22 +362,14 @@ fn align(ctx: &Ctx, st: &mut State, name: &str, remote_trunk: bool) -> Result<Al
         set_base(st, name, &ptip);
         return Ok(Aligned::Updated);
     }
-    let base = if git.is_ancestor(&br.base, &tip)? {
-        br.base.clone()
-    } else {
-        recover_base(git, &pref, &tip)?.ok_or_else(|| Error::BaseLost {
-            branch: name.to_string(),
-            parent: br.parent.clone(),
-        })?
-    };
-
+    let base = rebase_base(git, name, &br, &t)?;
     ensure_not_in_other_worktree(git, name)?;
     let mut args: Vec<&str> = REBASE.to_vec();
     args.extend(["--onto", &ptip, &base, name]);
     let out = git.output(&args)?;
     if out.status.success() {
         set_base(st, name, &ptip);
-        let new_tip = git.rev_parse(&bref)?;
+        let new_tip = git.rev_parse(&format!("refs/heads/{name}"))?;
         return Ok(if new_tip.as_deref() == Some(&tip) {
             Aligned::Updated
         } else {
@@ -332,7 +425,6 @@ fn ensure_not_in_other_worktree(git: &Git, name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::Branch;
     use std::collections::BTreeMap;
 
     fn st() -> State {
@@ -375,7 +467,7 @@ mod tests {
         assert_eq!(push_command(&s, &[]), None);
         assert_eq!(
             push_command(&s, &["a".into(), "b".into()]).unwrap(),
-            "git push --force-with-lease upstream a b"
+            "git push --force-with-lease --force-if-includes upstream a b"
         );
     }
 
@@ -410,7 +502,7 @@ mod tests {
 
     #[test]
     fn finished_reports_up_to_date() {
-        let o = finished(&st(), &op(&[], &[]));
+        let o = finished(&st(), &op(&[], &[]), &[], false);
         assert_eq!(o.json["status"], "up_to_date");
         assert!(o.json["push"].is_null());
         assert!(o.text.contains("nothing to restack"));
@@ -419,9 +511,17 @@ mod tests {
 
     #[test]
     fn finished_reports_rewritten_and_updated() {
-        let o = finished(&st(), &op(&["a", "b"], &["c"]));
+        let o = finished(
+            &st(),
+            &op(&["a", "b"], &["c"]),
+            &["a".into(), "b".into()],
+            false,
+        );
         assert_eq!(o.json["status"], "restacked");
-        assert_eq!(o.json["push"], "git push --force-with-lease upstream a b");
+        assert_eq!(
+            o.json["push"],
+            "git push --force-with-lease --force-if-includes upstream a b"
+        );
         assert!(o.text.contains("rewritten: a, b"));
         assert!(o.text.contains("base updated without rewriting: c"));
         assert!(o.text.contains("push with:"));
@@ -429,7 +529,7 @@ mod tests {
 
     #[test]
     fn finished_with_only_updated_has_no_push() {
-        let o = finished(&st(), &op(&[], &["c"]));
+        let o = finished(&st(), &op(&[], &["c"]), &[], false);
         assert_eq!(o.json["status"], "restacked");
         assert!(o.json["push"].is_null());
         assert!(!o.text.contains("push with"));

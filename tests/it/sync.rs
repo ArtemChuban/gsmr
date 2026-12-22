@@ -84,7 +84,10 @@ fn squash_merge_of_the_bottom_branch() {
     assert_eq!(v["reparented"][0]["branch"], "feat-b");
     assert_eq!(v["reparented"][0]["parent"], "main");
     assert_eq!(names(&v["rewritten"]), ["feat-b"]);
-    assert_eq!(v["push"], "git push --force-with-lease origin feat-b");
+    assert_eq!(
+        v["push"],
+        "git push --force-with-lease --force-if-includes origin feat-b"
+    );
     assert_eq!(v["retargeted"][0]["mr"], 102);
     assert_eq!(v["retargeted"][0]["target"], "main");
 
@@ -171,7 +174,7 @@ fn conflict_then_continue_finishes_sync() {
     assert_eq!(names(&v["rewritten"]), ["feat-a", "feat-b"]);
     assert_eq!(
         v["push"],
-        "git push --force-with-lease origin feat-a feat-b"
+        "git push --force-with-lease --force-if-includes origin feat-a feat-b"
     );
     // feat-b's MR was retargeted from main to its parent
     assert_eq!(v["retargeted"][0]["mr"], 102);
@@ -242,7 +245,10 @@ fn trunk_moves_and_stack_is_rebased() {
     assert_eq!(v["status"], "synced");
     assert_eq!(v["trunk_updated"], true);
     assert_eq!(names(&v["rewritten"]), ["a", "b", "c"]);
-    assert_eq!(v["push"], "git push --force-with-lease origin a b c");
+    assert_eq!(
+        v["push"],
+        "git push --force-with-lease --force-if-includes origin a b c"
+    );
     // local main fast-forwarded, stack sits on top
     assert_eq!(r.rev("main"), r.rev("origin/main"));
     assert_eq!(r.rev("a~1"), r.rev("origin/main"));
@@ -261,7 +267,7 @@ fn sync_text_output_lists_actions() {
     assert!(out.contains("fast-forwarded `main`"), "{out}");
     assert!(out.contains("rewritten: a, b, c"), "{out}");
     assert!(
-        out.contains("push with: git push --force-with-lease origin a b c"),
+        out.contains("push with: git push --force-with-lease --force-if-includes origin a b c"),
         "{out}"
     );
 }
@@ -607,7 +613,10 @@ fn push_command_uses_the_stored_remote_name() {
         "a amended",
     ]);
     let v = r.gsmr_ok(&["restack"]);
-    assert_eq!(v["push"], "git push --force-with-lease up feat-b");
+    assert_eq!(
+        v["push"],
+        "git push --force-with-lease --force-if-includes up feat-a feat-b"
+    );
 }
 
 #[test]
@@ -708,4 +717,98 @@ fn missing_branch_with_open_mr_is_still_an_error() {
     let (code, _, err) = r.text(&["sync"]);
     assert_ne!(code, 0);
     assert!(err.contains("does not exist in git"), "{err}");
+}
+
+#[test]
+fn new_branch_reusing_the_name_of_a_merged_one_is_kept() {
+    let r = pushed_chain("feat-a");
+    let old = r.rev("feat-a");
+    r.git(&["switch", "-q", "main"]);
+    r.git(&["switch", "-q", "-c", "fix"]);
+    r.write_commit("new", "new\n", "unpushed work");
+    let tip = r.rev("fix");
+    r.gsmr_ok(&["track", "fix", "--parent", "main"]);
+    let mr = format!(
+        r#"{{"iid":5,"state":"merged","source_branch":"fix","target_branch":"main","sha":"{old}"}}"#
+    );
+    r.fake_mr_list("fix", &format!("[{mr}]"));
+    r.fake_mr_view(5, &mr);
+    let v = r.gsmr_ok(&["sync"]);
+    assert!(names(&v["merged"]).is_empty(), "{v}");
+    assert!(names(&v["warnings"])[0].contains("MR !5"), "{v}");
+    assert_eq!(r.rev("fix"), tip);
+    assert!(r.state_json()["branches"].get("fix").is_some());
+}
+
+#[test]
+fn commits_added_after_the_merge_are_kept() {
+    let r = pushed_chain("feat-a");
+    fake_mr(&r, 101, "merged", "feat-a", "main");
+    fake_mr(&r, 102, "opened", "feat-b", "feat-a");
+    r.write_commit("extra", "x\n", "after the merge");
+    let up = r.upstream();
+    up.write_commit("a", "a\n", "feat-a (squashed)");
+    up.git(&["push", "-q", "origin", "main"]);
+    let v = r.gsmr_ok(&["sync"]);
+    assert!(names(&v["merged"]).is_empty(), "{v}");
+    assert_eq!(names(&v["warnings"]).len(), 1, "{v}");
+    assert_eq!(r.git(&["show", "feat-a:extra"]), "x");
+}
+
+#[test]
+fn branch_rebased_by_gitlab_before_the_merge_is_still_merged() {
+    let r = pushed_chain("feat-b");
+    let up = r.upstream();
+    up.write_commit("u", "u\n", "upstream");
+    // GitLab rebases feat-a, keeps only refs/merge-requests/101/head, merges by fast-forward
+    // a squash commit on top of it, so the local commits are not in the trunk
+    up.git(&["switch", "-q", "feat-a"]);
+    up.git(&["rebase", "-q", "main"]);
+    let sha = up.git(&["rev-parse", "HEAD"]);
+    up.git(&["push", "-q", "origin", "HEAD:refs/merge-requests/101/head"]);
+    up.git(&["switch", "-q", "main"]);
+    up.write_commit("a", "a\n", "feat-a (squashed)");
+    up.git(&["push", "-q", "origin", "main"]);
+    let mr = format!(
+        r#"{{"iid":101,"state":"merged","source_branch":"feat-a","target_branch":"main","sha":"{sha}"}}"#
+    );
+    r.fake_mr_list("feat-a", &format!("[{mr}]"));
+    r.fake_mr_view(101, &mr);
+    fake_mr(&r, 102, "opened", "feat-b", "feat-a");
+    let v = r.gsmr_ok(&["sync"]);
+    assert_eq!(names(&v["deleted"]), ["feat-a"], "{v}");
+    assert!(names(&v["warnings"]).is_empty(), "{v}");
+}
+
+#[test]
+fn sync_push_does_not_overwrite_commits_of_others() {
+    let r = chain3("c");
+    let up = r.upstream();
+    up.git(&["switch", "-q", "b"]);
+    up.write_commit("theirs", "t\n", "colleague");
+    up.git(&["push", "-q", "origin", "b"]);
+    let theirs = up.git(&["rev-parse", "HEAD"]);
+    upstream_advance(&r, "u1");
+    let (code, v) = r.gsmr(&["sync", "--push"]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"]["code"], "git_failed");
+    assert_eq!(names(&v["error"]["rewritten"]), ["a", "b", "c"]);
+    let remote = r.git(&["ls-remote", "origin", "refs/heads/b"]);
+    assert!(remote.starts_with(&theirs), "{remote}");
+}
+
+#[test]
+fn blocked_branch_stops_sync_before_merged_ones_are_untracked() {
+    let r = chain3("a");
+    fake_mr(&r, 11, "merged", "a", "main");
+    fake_mr(&r, 12, "opened", "b", "a");
+    fake_mr(&r, 13, "opened", "c", "b");
+    let wt = tempfile::tempdir().unwrap();
+    let p = wt.path().join("wt");
+    r.git(&["worktree", "add", "-q", p.to_str().unwrap(), "c"]);
+    upstream_advance(&r, "u1");
+    let before = r.rev("b");
+    assert_eq!(r.gsmr_err(&["sync"]), "branch_in_other_worktree");
+    assert_eq!(r.rev("b"), before);
+    assert!(r.state_json()["branches"].get("a").is_some());
 }

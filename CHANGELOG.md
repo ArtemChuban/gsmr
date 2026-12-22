@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.4
+
+### Fixed
+
+- `sync` no longer deletes a branch with work that is not in its merged MR: commits added after the merge, or a new branch that reuses the name of an old merged one. Such a branch is kept, with a warning. Branches rebased by GitLab before the merge are still recognized as merged.
+- `sync --push` no longer overwrites commits somebody else has pushed to a branch of the stack. All pushes, and the printed command, now use `--force-if-includes` along with `--force-with-lease`.
+- `restack` and `sync` now also push (or list in the `push` command) branches that are already on the remote and have local changes, such as an amended parent. Previously only the rebased descendants were pushed. Branches left unpushed by an earlier run are listed again.
+- `restack` and `sync` check for missing branches, branches checked out in other worktrees and lost bases before rewriting anything. If an operation still fails midway, the error reports what was already done (`rewritten` and `merged_not_deleted` in `--json` output).
+
 ## 0.2.3
 
 ### Fixed

@@ -20,7 +20,7 @@ fn text_mode_restack_reports_and_up_to_date() {
     assert_eq!(code, 0);
     assert!(out.contains("rewritten: feat-b"), "{out}");
     assert!(
-        out.contains("push with: git push --force-with-lease origin feat-b"),
+        out.contains("push with: git push --force-with-lease --force-if-includes origin feat-b"),
         "{out}"
     );
 }
@@ -170,7 +170,10 @@ fn restack_after_amend_in_the_middle() {
     let v = r.gsmr_ok(&["restack"]);
     assert_eq!(v["status"], "restacked");
     assert_eq!(names(&v["rewritten"]), ["feat-b"]);
-    assert_eq!(v["push"], "git push --force-with-lease origin feat-b");
+    assert_eq!(
+        v["push"],
+        "git push --force-with-lease --force-if-includes origin feat-b"
+    );
     assert_ne!(r.rev("feat-b"), old_b);
     assert_eq!(r.git(&["rev-parse", "feat-b~1"]), r.rev("feat-a"));
     assert_eq!(r.git(&["symbolic-ref", "--short", "HEAD"]), "feat-b");
@@ -316,7 +319,90 @@ fn restack_push_pushes_rewritten_branches() {
     r.git(&["switch", "-q", "feat-b"]);
     let (code, out, _) = r.text(&["restack", "--push"]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("pushed: feat-b"), "{out}");
+    assert!(out.contains("pushed: feat-a, feat-b"), "{out}");
     assert!(!out.contains("push with"), "{out}");
     assert_eq!(r.git(&["rev-parse", "origin/feat-b"]), r.rev("feat-b"));
+}
+
+#[test]
+fn restack_push_includes_the_amended_parent_and_survives_reruns() {
+    let r = Repo::new().with_origin();
+    r.branch("feat-a", 1);
+    r.branch("feat-b", 1);
+    r.gsmr_ok(&["track", "feat-a", "--parent", "main"]);
+    r.gsmr_ok(&["track", "feat-b", "--parent", "feat-a"]);
+    r.git(&["push", "-q", "origin", "feat-a", "feat-b"]);
+    r.git(&["switch", "-q", "feat-a"]);
+    r.amend("a2");
+    let v = r.gsmr_ok(&["restack"]);
+    assert_eq!(names(&v["rewritten"]), ["feat-b"]);
+    let push = "git push --force-with-lease --force-if-includes origin feat-a feat-b";
+    assert_eq!(v["push"], push);
+    // nothing left to rebase, but still not pushed
+    let v = r.gsmr_ok(&["restack"]);
+    assert_eq!(v["status"], "up_to_date");
+    assert_eq!(v["push"], push);
+    let v = r.gsmr_ok(&["restack", "--push"]);
+    assert_eq!(names(&v["pushed"]), ["feat-a", "feat-b"]);
+    assert_eq!(r.rev("origin/feat-a"), r.rev("feat-a"));
+    assert!(r.gsmr_ok(&["restack"])["push"].is_null());
+}
+
+#[test]
+fn unpublished_and_outdated_branches_are_not_offered_for_push() {
+    let r = Repo::new().with_origin();
+    r.branch("feat-a", 2);
+    r.branch("feat-b", 1);
+    r.gsmr_ok(&["track", "feat-a", "--parent", "main"]);
+    r.gsmr_ok(&["track", "feat-b", "--parent", "feat-a"]);
+    r.git(&["push", "-q", "origin", "feat-a"]);
+    // the remote feat-a is ahead of the local one, feat-b is not on the remote
+    let ahead = r.rev("feat-a");
+    r.git(&["branch", "-q", "-f", "feat-a", "feat-a~1"]);
+    r.gsmr_ok(&["track", "feat-b", "--base", "feat-a"]);
+    let v = r.gsmr_ok(&["restack"]);
+    assert_eq!(v["push"], serde_json::Value::Null, "{v}");
+    assert_eq!(r.rev("origin/feat-a"), ahead);
+}
+
+#[test]
+fn blocked_descendant_is_found_before_anything_is_rewritten() {
+    let r = chain();
+    r.git(&["switch", "-q", "main"]);
+    r.commit("main 2");
+    let wt = tempfile::tempdir().unwrap();
+    let p = wt.path().join("wt");
+    r.git(&["worktree", "add", "-q", p.to_str().unwrap(), "feat-b"]);
+    r.git(&["switch", "-q", "feat-a"]);
+    let before = r.rev("feat-a");
+    assert_eq!(r.gsmr_err(&["restack"]), "branch_in_other_worktree");
+    assert_eq!(r.rev("feat-a"), before);
+}
+
+#[test]
+fn failure_midway_reports_rewritten_branches() {
+    let r = Repo::new();
+    r.branch("feat-a", 1);
+    r.git(&["switch", "-q", "-c", "feat-b"]);
+    r.write_commit("b", "b\n", "add b");
+    r.gsmr_ok(&["track", "feat-a", "--parent", "main"]);
+    r.gsmr_ok(&["track", "feat-b", "--parent", "feat-a"]);
+    r.git(&["switch", "-q", "main"]);
+    r.commit("main 2");
+    r.git(&["switch", "-q", "feat-a"]);
+    // a hook refuses to rebase feat-b
+    let hook = r.path().join(".git/hooks/pre-rebase");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\n[ \"$2\" != feat-b ]\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (code, v) = r.gsmr(&["restack"]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"]["code"], "git_failed");
+    assert_eq!(names(&v["error"]["rewritten"]), ["feat-a"]);
+    r.git(&["switch", "-q", "main"]);
+    r.commit("main 3");
+    r.git(&["switch", "-q", "feat-a"]);
+    let (_, _, err) = r.text(&["restack"]);
+    assert!(err.contains("already rewritten: feat-a"), "{err}");
 }

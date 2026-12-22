@@ -7,13 +7,13 @@ gsmr only does what `git` and `glab` cannot. It remembers which branch sits on t
 ## Requirements
 
 - Rust 1.85 or newer (edition 2024) to build
-- `git`
+- `git` 2.31 or newer
 - [`glab`](https://gitlab.com/gitlab-org/cli) for `sync` and `ls --remote`
 
 ## Install
 
 ```bash
-cargo install --git https://github.com/ArtemChuban/gsmr --tag v0.2.3 --locked
+cargo install --git https://github.com/ArtemChuban/gsmr --tag v0.2.4 --locked
 ```
 
 From a local checkout:
@@ -38,7 +38,7 @@ After amending `feat-a`:
 
 ```bash
 gsmr restack     # rebase the descendants onto the new feat-a
-git push --force-with-lease origin feat-a feat-b   # the exact line is printed
+git push --force-with-lease --force-if-includes origin feat-a feat-b   # the exact line is printed
 ```
 
 After `feat-a` has been merged:
@@ -54,8 +54,8 @@ gsmr sync        # fetch, re-parent, rebase onto fresh main, retarget MRs, delet
 | `track <branch> [--parent P] [--base SHA]` | Start tracking a branch, or re-parent a tracked one. Without `--parent`, the parent is the target branch of the branch's open MR. |
 | `untrack <branch>` | Stop tracking. The git branch is left alone. |
 | `ls [--all] [--remote]` | Show the tree. `--remote` adds MR state, draft flag, pipeline status and target mismatches. |
-| `restack [--all] [--push]` | Rebase branches onto their parents. Default scope: the current stack. `--push` pushes the rewritten branches with `--force-with-lease`. |
-| `sync [--all] [--push]` | Fetch, find merged branches, move the stack onto the fresh trunk, retarget MRs, delete merged branches. `--push` pushes the rewritten branches. |
+| `restack [--all] [--push]` | Rebase branches onto their parents. Default scope: the current stack. `--push` pushes the changed branches. |
+| `sync [--all] [--push]` | Fetch, find merged branches, move the stack onto the fresh trunk, retarget MRs, delete merged branches. `--push` pushes the changed branches. |
 | `continue` / `abort` | Resume or cancel an operation stopped by a conflict. |
 | `completions <shell>` | Print a shell completion script (bash, zsh, fish, elvish, powershell). |
 
@@ -69,7 +69,9 @@ Branch status in `ls`: `ok`, `needs-restack`, `missing`.
 
 State lives in `<git-common-dir>/gsmr` (`state.json`, `op.json`), so it is shared by worktrees and never committed. The trunk and remote are detected once from `refs/remotes/origin/HEAD`.
 
-gsmr pushes only on request (`restack --push`, `sync --push`). Otherwise, after `restack` or `sync` it prints the `git push --force-with-lease` command for the rewritten branches.
+gsmr pushes only on request (`restack --push`, `sync --push`). Otherwise, after `restack` or `sync` it prints the `git push` command. Both cover the rewritten branches and the branches of the stack that are already on the remote but have local changes, such as an amended parent. The push uses `--force-with-lease --force-if-includes`, so git rejects it if somebody else has pushed commits you do not have.
+
+`sync` treats a branch as merged only if all of its commits are in the merged MR or in the trunk. Otherwise the branch is kept and a warning is printed.
 
 ## Conflicts
 
@@ -77,7 +79,7 @@ gsmr pushes only on request (`restack --push`, `sync --push`). Otherwise, after 
 
 ## Scripting
 
-Every command accepts `--json` and prints exactly one object on stdout: `{"ok": true, ...}` or `{"ok": false, "error": {"code", "message", "hint"}}`.
+Every command accepts `--json` and prints exactly one object on stdout: `{"ok": true, ...}` or `{"ok": false, "error": {"code", "message", "hint"}}`. If a command fails after it has already changed something, `error` also has `rewritten` and `merged_not_deleted`.
 
 Exit codes: `0` success, `1` error, `2` stopped and needs user action.
 

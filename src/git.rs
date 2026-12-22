@@ -105,6 +105,13 @@ impl Git {
             .map_err(|_| Error::GitFailed(format!("unexpected rev-list output: {n}")))
     }
 
+    /// Commits printed by `git rev-list <args>`.
+    pub fn rev_list(&self, args: &[&str]) -> Result<Vec<String>> {
+        let mut full = vec!["rev-list"];
+        full.extend(args);
+        Ok(self.run(&full)?.lines().map(str::to_string).collect())
+    }
+
     /// `(remote, trunk)` from `refs/remotes/*/HEAD`, if set.
     pub fn remote_head(&self) -> Result<Option<(String, String)>> {
         let Some(head) = self.try_run(&[

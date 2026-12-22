@@ -237,7 +237,7 @@ fn conflict_then_continue() {
     assert_eq!(names(&v["rewritten"]), ["feat-b", "feat-c"]);
     assert_eq!(
         v["push"],
-        "git push --force-with-lease origin feat-b feat-c"
+        "git push --force-with-lease --force-if-includes origin feat-b feat-c"
     );
     assert!(!r.path().join(".git/gsmr/op.json").exists());
     assert_eq!(r.git(&["symbolic-ref", "--short", "HEAD"]), "feat-b");

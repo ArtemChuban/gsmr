@@ -97,18 +97,19 @@ the tracked parent; `gsmr sync` fixes that). In JSON this is the `remote` object
 Examples:
   gsmr restack          # current branch's ancestors, itself and all descendants
   gsmr restack --all    # every tracked tree
-  gsmr restack --push   # restack, then push the rewritten branches
+  gsmr restack --push   # restack, then push the changed branches
 
 Branches whose parent still equals their base are left untouched. On a conflict
 gsmr stops with exit code 2 and prints the files and the next step; resolve them,
-`git add` the files and run `gsmr continue` (or `gsmr abort`). Afterwards push the
-rewritten branches with the `push` command from the output, or pass --push to let
-gsmr run `git push --force-with-lease` for them (also after `gsmr continue`).")]
+`git add` the files and run `gsmr continue` (or `gsmr abort`). Afterwards push with
+the `push` command from the output, or pass --push to let gsmr run it (also after
+`gsmr continue`). It covers the rewritten branches and those already on the remote
+that have local changes, and is rejected if somebody else pushed to them.")]
     Restack {
         /// Restack every tracked tree, not only the current stack
         #[arg(short, long)]
         all: bool,
-        /// Push the rewritten branches with `--force-with-lease` when done
+        /// Push the changed branches when done (never overwrites commits of others)
         #[arg(short, long)]
         push: bool,
     },
@@ -117,21 +118,21 @@ gsmr run `git push --force-with-lease` for them (also after `gsmr continue`).")]
 Examples:
   gsmr sync          # the stack of the current branch
   gsmr sync --all    # every tracked tree
-  gsmr sync --push   # sync, then push the rewritten branches
+  gsmr sync --push   # sync, then push the changed branches
 
 Steps: `git fetch`; find merged branches (merge request state `merged`, or, without
 an MR, a branch whose commits are already in `<remote>/<trunk>`); re-parent their
 children onto the merged branch's parent; rebase the stack onto `<remote>/<trunk>`;
 retarget MRs whose target branch differs from the tracked parent (`glab mr update`);
 delete merged local branches and untrack them (if one was checked out, switch to its
-parent). Conflicts stop with exit code 2: `gsmr continue` / `gsmr abort`, as for restack.
+parent). A branch with commits that are not in its merged MR is kept, with a warning. Conflicts stop with exit code 2: `gsmr continue` / `gsmr abort`, as for restack.
 Nothing is pushed unless you pass --push; otherwise push the branches listed in `push`
 yourself. Needs `glab`.")]
     Sync {
         /// Sync every tracked tree, not only the current stack
         #[arg(short, long)]
         all: bool,
-        /// Push the rewritten branches with `--force-with-lease` when done
+        /// Push the changed branches when done (never overwrites commits of others)
         #[arg(short, long)]
         push: bool,
     },

@@ -3,11 +3,13 @@ use std::collections::HashSet;
 use serde_json::json;
 
 use super::Ctx;
-use super::restack::{drive, push_command, push_rewritten, remote_trunk_ref, select_scope};
+use super::restack::{
+    drive, preflight, push_branches, push_command, remote_trunk_ref, select_scope, unpushed,
+};
 use crate::error::{Error, Result};
 use crate::glab::Mr;
 use crate::output::Out;
-use crate::state::{Op, State, SyncData};
+use crate::state::{Branch, Op, State, SyncData};
 
 pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
     ctx.require_idle_and_clean()?;
@@ -29,14 +31,25 @@ pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
 
     // find merged branches (nothing is modified until every lookup succeeded)
     let mut merged: Vec<String> = Vec::new();
-    let mut mrs: Vec<(String, u32)> = Vec::new();
+    let mut mrs: Vec<(String, Option<u32>)> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
     for name in &scope {
         let tip = git.rev_parse(&format!("refs/heads/{name}"))?;
         let br = &st.branches[name];
-        let mr = find_mr(ctx, br.mr, name)?;
-        if let Some(m) = &mr {
-            mrs.push((name.clone(), m.iid));
+        let mut mr = find_mr(ctx, br.mr, name)?;
+        if let (Some(m), Some(tip)) = (&mr, &tip)
+            && m.state == "merged"
+            && !mr_contains(ctx, &st, m, br, tip, &trunk_tip)?
+        {
+            // new work after the merge, or another branch that reuses the name
+            warnings.push(format!(
+                "MR !{} of `{name}` is merged, but the branch has commits that are not in it: \
+                 the branch is kept",
+                m.iid
+            ));
+            mr = None;
         }
+        mrs.push((name.clone(), mr.as_ref().map(|m| m.iid)));
         let is_merged = match (&mr, &tip) {
             (Some(m), _) => m.state == "merged",
             // without an MR: its own commits are already in the trunk
@@ -50,7 +63,7 @@ pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
     }
     for (name, iid) in mrs {
         if let Some(b) = st.branches.get_mut(&name) {
-            b.mr = Some(iid);
+            b.mr = iid;
         }
     }
 
@@ -86,12 +99,13 @@ pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
     for m in &merged {
         st.branches.remove(m);
     }
-    ctx.store.save(&st)?;
-
     let queue: Vec<String> = scope
         .into_iter()
         .filter(|n| st.branches.contains_key(n))
         .collect();
+    preflight(ctx, &st, &queue, true)?;
+    ctx.store.save(&st)?;
+
     let mut op = Op {
         operation: "sync".into(),
         original,
@@ -102,6 +116,7 @@ pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
             trunk_changed,
             merged: merged_with_parent,
             reparented,
+            warnings,
             scope: queue.clone(),
         },
         queue,
@@ -110,6 +125,49 @@ pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
         push,
     };
     drive(ctx, &mut st, &mut op)
+}
+
+/// True if deleting the branch loses nothing: every commit of its own is in the merged
+/// MR (as is, or rebased by GitLab) or in the trunk.
+fn mr_contains(
+    ctx: &Ctx,
+    st: &State,
+    mr: &Mr,
+    br: &Branch,
+    tip: &str,
+    trunk_tip: &str,
+) -> Result<bool> {
+    let git = &ctx.git;
+    if mr.sha.as_deref() == Some(tip) {
+        return Ok(true);
+    }
+    if tip == br.base {
+        // no commits of its own: merged only if the MR is known to belong to this branch
+        return Ok(br.mr.is_some());
+    }
+    let outside_trunk = git.rev_list(&[tip, "--not", trunk_tip])?;
+    if outside_trunk.is_empty() {
+        return Ok(true);
+    }
+    let Some(sha) = &mr.sha else {
+        return Ok(false);
+    };
+    if git.rev_parse(sha)?.is_none() {
+        // the source branch is usually gone, but GitLab keeps this ref
+        let mr_ref = format!("refs/merge-requests/{}/head", mr.iid);
+        git.output(&["fetch", "-q", &st.remote, &mr_ref])?;
+        if git.rev_parse(sha)?.is_none() {
+            return Ok(false);
+        }
+    }
+    let outside_mr = git.rev_list(&[
+        "--cherry-pick",
+        "--right-only",
+        &format!("{sha}...{tip}"),
+        "--not",
+        &br.base,
+    ])?;
+    Ok(!outside_mr.iter().any(|c| outside_trunk.contains(c)))
 }
 
 /// When `<remote>/HEAD` now points to another branch (the default branch was renamed
@@ -184,7 +242,7 @@ fn open_mr(ctx: &Ctx, cached: Option<u32>, name: &str) -> Result<Option<Mr>> {
 /// Problems here do not undo the finished rebase, they are reported as warnings.
 pub fn finish(ctx: &Ctx, st: &mut State, op: &Op) -> Result<Out> {
     let git = &ctx.git;
-    let mut warnings: Vec<String> = Vec::new();
+    let mut warnings = op.sync.warnings.clone();
 
     let mut retargeted = Vec::new();
     for name in &op.sync.scope {
@@ -238,8 +296,9 @@ pub fn finish(ctx: &Ctx, st: &mut State, op: &Op) -> Result<Out> {
     }
     ctx.store.save(st)?;
 
-    let pushed = push_rewritten(ctx, st, op)?;
-    let push = push_command(st, &op.rewritten).filter(|_| !pushed);
+    let branches = unpushed(git, st, op)?;
+    let pushed = push_branches(ctx, st, op, &branches)?;
+    let push = push_command(st, &branches).filter(|_| !pushed);
     let merged: Vec<&String> = op.sync.merged.iter().map(|(b, _)| b).collect();
     let changed = op.sync.trunk_updated
         || op.sync.trunk_changed.is_some()
@@ -284,7 +343,7 @@ pub fn finish(ctx: &Ctx, st: &mut State, op: &Op) -> Result<Out> {
         lines.push(format!("warning: {w}"));
     }
     if pushed {
-        lines.push(format!("pushed: {}", op.rewritten.join(", ")));
+        lines.push(format!("pushed: {}", branches.join(", ")));
     } else if let Some(p) = &push {
         lines.push(format!("push with: {p}"));
     }
@@ -315,7 +374,7 @@ pub fn finish(ctx: &Ctx, st: &mut State, op: &Op) -> Result<Out> {
                 .collect::<Vec<_>>(),
             "warnings": warnings,
             "push": push,
-            "pushed": if pushed { json!(op.rewritten) } else { json!([]) },
+            "pushed": if pushed { json!(branches) } else { json!([]) },
         }),
         lines.join("\n"),
     ))

@@ -40,6 +40,9 @@ pub struct Mr {
     pipeline: Option<Pipeline>,
     #[serde(default)]
     pub web_url: Option<String>,
+    /// Head commit of the source branch; after a merge, the commit that was merged.
+    #[serde(default)]
+    pub sha: Option<String>,
 }
 
 impl Mr {
@@ -89,6 +92,7 @@ impl GqlMr {
             }),
             pipeline: None,
             web_url: self.web_url,
+            sha: None,
         })
     }
 }
