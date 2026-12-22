@@ -105,6 +105,25 @@ fn ls_remote_caches_mr_numbers_in_state() {
 }
 
 #[test]
+fn ls_remote_skips_mr_cache_while_locked() {
+    let r = Repo::new().with_glab();
+    r.branch("feat-a", 1);
+    r.gsmr_ok(&["track", "feat-a", "--parent", "main"]);
+    let m = r#"{"iid":5,"state":"opened","source_branch":"feat-a","target_branch":"main"}"#;
+    r.fake_mr_list("feat-a", &format!("[{m}]"));
+    r.fake_mr_view(5, m);
+    let lock = r.path().join(".git/gsmr/state.lock");
+    std::fs::write(&lock, "").unwrap();
+    let v = r.gsmr_ok(&["ls", "--remote"]);
+    assert_eq!(v["tree"][0]["mr"], 5);
+    assert!(r.state_json()["branches"]["feat-a"].get("mr").is_none());
+    assert!(
+        lock.exists(),
+        "a lock held by another process is left alone"
+    );
+}
+
+#[test]
 fn ls_remote_text_flags_draft_and_pipeline() {
     let r = Repo::new().with_glab();
     r.branch("feat-a", 1);

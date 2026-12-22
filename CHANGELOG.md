@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3
+
+### Fixed
+
+- `ls --remote` no longer fails when another gsmr process holds the state lock: it prints the stack and skips caching the MR numbers.
+
 ## 0.2.2
 
 ### Changed

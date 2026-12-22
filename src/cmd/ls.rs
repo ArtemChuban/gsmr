@@ -446,7 +446,7 @@ pub fn run(ctx: &Ctx, all: bool, remote: bool, color: ColorMode) -> Result<Out> 
         let mrs = fetch_remote(ctx, &st, &listed, project.as_deref())?;
         attach(&mut tree, &mrs);
         fill_urls(&mut tree, project.as_deref());
-        cache_mrs(ctx, &mrs)?;
+        cache_mrs(ctx, &st, &mrs)?;
     }
 
     let mut text = format!("{}\n", st.trunk);
@@ -462,9 +462,20 @@ pub fn run(ctx: &Ctx, all: bool, remote: bool, color: ColorMode) -> Result<Out> 
     ))
 }
 
-/// Remembers the MR numbers found by a remote lookup.
-fn cache_mrs(ctx: &Ctx, mrs: &HashMap<String, Mr>) -> Result<()> {
-    let _lock = ctx.store.lock()?;
+/// Remembers the MR numbers found by a remote lookup. `ls` only reads, so this
+/// is best-effort: while another process holds the lock the cache is skipped.
+fn cache_mrs(ctx: &Ctx, seen: &State, mrs: &HashMap<String, Mr>) -> Result<()> {
+    let is_new = |(name, mr): (&String, &Mr)| {
+        seen.branches
+            .get(name)
+            .is_some_and(|b| b.mr != Some(mr.iid))
+    };
+    if !mrs.iter().any(is_new) {
+        return Ok(());
+    }
+    let Ok(_lock) = ctx.store.lock() else {
+        return Ok(());
+    };
     let mut st = ctx.load()?;
     let mut changed = false;
     for (name, mr) in mrs {
