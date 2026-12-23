@@ -806,6 +806,7 @@ fn blocked_branch_stops_sync_before_merged_ones_are_untracked() {
     let wt = tempfile::tempdir().unwrap();
     let p = wt.path().join("wt");
     r.git(&["worktree", "add", "-q", p.to_str().unwrap(), "c"]);
+    std::fs::write(p.join("fc"), "dirty\n").unwrap();
     upstream_advance(&r, "u1");
     let before = r.rev("b");
     assert_eq!(r.gsmr_err(&["sync"]), "branch_in_other_worktree");

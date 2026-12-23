@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed
+
+- `restack` and `sync` rebase a branch that is checked out in another worktree right there, if that worktree is clean. They are listed in the output (`rebased_in_worktrees` in `--json`). The `branch_in_other_worktree` error now means that such a worktree has uncommitted changes, has an unfinished operation or is gone.
+- `sync` keeps a merged branch that is checked out in another worktree and names the worktree in `not_deleted`.
+
 ### Fixed
 
 - `continue` and `abort` work from any worktree of the repository: `op.json` remembers where the operation was started and where its rebase stopped. Previously `abort` run elsewhere reported success while the rebase stayed unfinished and could no longer be continued.

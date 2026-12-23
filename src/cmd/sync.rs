@@ -4,7 +4,8 @@ use serde_json::json;
 
 use super::Ctx;
 use super::restack::{
-    drive, preflight, push_branches, push_command, remote_trunk_ref, select_scope, unpushed,
+    drive, elsewhere_json, elsewhere_lines, preflight, push_branches, push_command,
+    remote_trunk_ref, select_scope, unpushed,
 };
 use crate::error::{Error, Result};
 use crate::glab::Mr;
@@ -104,7 +105,7 @@ pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
         .into_iter()
         .filter(|n| st.branches.contains_key(n))
         .collect();
-    preflight(ctx, &st, &queue, true)?;
+    preflight(ctx, &st, &queue, true, None)?;
 
     let mut op = Op {
         operation: "sync".into(),
@@ -125,6 +126,7 @@ pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
         rewritten: vec![],
         updated: vec![],
         push,
+        elsewhere: vec![],
         running: true,
     };
     drive(ctx, &mut st, &mut op, false)
@@ -243,7 +245,10 @@ fn can_fast_forward(ctx: &Ctx, st: &State, remote_tip: &str) -> Result<bool> {
         return Ok(false);
     }
     Ok(git.current_branch()?.as_deref() == Some(st.trunk.as_str())
-        || !git.worktree_branches()?.iter().any(|(_, b)| *b == st.trunk))
+        || !git
+            .worktrees()?
+            .iter()
+            .any(|w| w.branch.as_ref() == Some(&st.trunk)))
 }
 
 /// Moves the local trunk branch to the fetched one when that is a fast-forward, so
@@ -317,6 +322,18 @@ pub fn finish(ctx: &Ctx, st: &mut State, op: &Op) -> Result<Out> {
         if !git.ref_exists(&format!("refs/heads/{name}"))? {
             continue; // never existed locally, nothing to delete
         }
+        if let Some(other) = git
+            .worktrees()?
+            .into_iter()
+            .find(|w| !w.current && w.branch.as_ref() == Some(name))
+        {
+            let mut why = format!("checked out in another worktree {}", other.path.display());
+            if !other.exists() {
+                why.push_str(", which is gone: run `git worktree prune`");
+            }
+            not_deleted.push((name.clone(), why));
+            continue;
+        }
         if git.current_branch()?.as_deref() == Some(name) {
             let switched = if *parent == st.trunk {
                 if git.ref_exists(&format!("refs/heads/{parent}"))? {
@@ -379,6 +396,7 @@ pub fn finish(ctx: &Ctx, st: &mut State, op: &Op) -> Result<Out> {
             op.updated.join(", ")
         ));
     }
+    lines.extend(elsewhere_lines(op));
     for (b, iid, target) in &retargeted {
         lines.push(format!("retargeted !{iid} (`{b}`) to `{target}`"));
     }
@@ -411,6 +429,7 @@ pub fn finish(ctx: &Ctx, st: &mut State, op: &Op) -> Result<Out> {
                 .collect::<Vec<_>>(),
             "rewritten": op.rewritten,
             "updated": op.updated,
+            "rebased_in_worktrees": elsewhere_json(op),
             "retargeted": retargeted
                 .iter()
                 .map(|(b, iid, t)| json!({ "branch": b, "mr": iid, "target": t }))

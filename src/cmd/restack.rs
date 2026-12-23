@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
@@ -23,7 +24,7 @@ pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
 
     let original = git.current_branch()?;
     let queue = select_scope(&st, all, &original, "restack")?;
-    preflight(ctx, &st, &queue, false)?;
+    preflight(ctx, &st, &queue, false, None)?;
     let mut op = Op {
         operation: "restack".into(),
         original,
@@ -38,6 +39,7 @@ pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
         rewritten: vec![],
         updated: vec![],
         push,
+        elsewhere: vec![],
         running: true,
     };
     drive(ctx, &mut st, &mut op, false)
@@ -221,6 +223,9 @@ pub fn complete(ctx: &Ctx, st: &mut State, op: &mut Op) -> Result<()> {
     let new_tip = ctx.git.rev_parse(&format!("refs/heads/{}", cur.branch))?;
     let same = new_tip.as_deref() == Some(&cur.old_tip);
     if let Some(cur) = op.current.take() {
+        if let Some(path) = cur.worktree.filter(|p| Some(p) != op.worktree.as_ref()) {
+            op.elsewhere.push((cur.branch.clone(), path));
+        }
         if same {
             op.updated.push(cur.branch);
         } else {
@@ -266,6 +271,7 @@ fn finished(st: &State, op: &Op, branches: &[String], pushed: bool) -> Out {
             op.updated.join(", ")
         ));
     }
+    lines.extend(elsewhere_lines(op));
     if pushed {
         lines.push(format!("pushed: {}", branches.join(", ")));
     } else if let Some(p) = &push {
@@ -277,6 +283,7 @@ fn finished(st: &State, op: &Op, branches: &[String], pushed: bool) -> Out {
             "operation": op.operation,
             "rewritten": op.rewritten,
             "updated": op.updated,
+            "rebased_in_worktrees": elsewhere_json(op),
             "push": push,
             "pushed": if pushed { json!(branches) } else { json!([]) },
         }),
@@ -288,6 +295,10 @@ fn finished(st: &State, op: &Op, branches: &[String], pushed: bool) -> Out {
 pub fn conflict_out(ctx: &Ctx, op: &mut Op) -> Result<Out> {
     op.running = false;
     ctx.store.save_op(op)?;
+    // the conflict is in another worktree: do not leave this one on a random branch
+    if op.current.as_ref().and_then(|c| c.worktree.as_ref()) != op.worktree.as_ref() {
+        restore_original(&ctx.git, op);
+    }
     let cur = op.current.as_ref().expect("conflict has a current branch");
     let worktree = cur.worktree.as_ref().expect("set when the rebase started");
     let git = ctx.git.at(worktree);
@@ -348,11 +359,18 @@ enum Step {
 }
 
 /// Finds everything that would stop the rebase of `queue` (other than conflicts)
-/// before any branch is touched: missing branches, branches checked out in other
-/// worktrees, lost bases. `queue` lists parents before children.
-pub fn preflight(ctx: &Ctx, st: &State, queue: &[String], remote_trunk: bool) -> Result<()> {
+/// before any branch is touched: missing branches, other worktrees that cannot be
+/// rebased in, lost bases. `queue` lists parents before children; `moved` is a branch
+/// outside of it that is being rebased.
+pub fn preflight(
+    ctx: &Ctx,
+    st: &State,
+    queue: &[String],
+    remote_trunk: bool,
+    moved: Option<&str>,
+) -> Result<()> {
     let git = &ctx.git;
-    let mut moving: HashSet<&str> = HashSet::new();
+    let mut moving: HashSet<&str> = moved.into_iter().collect();
     for name in queue {
         let t = tips(ctx, st, name, remote_trunk)?;
         let br = &st.branches[name];
@@ -360,7 +378,7 @@ pub fn preflight(ctx: &Ctx, st: &State, queue: &[String], remote_trunk: bool) ->
             || (t.parent != br.base && !git.is_ancestor(&t.parent, &t.branch)?);
         if moves {
             rebase_base(git, name, br, &t)?;
-            ensure_not_in_other_worktree(git, name)?;
+            worktree_for(git, name)?;
             moving.insert(name);
         }
     }
@@ -423,13 +441,13 @@ fn plan(ctx: &Ctx, st: &State, name: &str, remote_trunk: bool) -> Result<Step> {
         return Ok(Step::Moved(t.parent));
     }
     let base = rebase_base(git, name, &br, &t)?;
-    ensure_not_in_other_worktree(git, name)?;
+    let worktree = worktree_for(git, name)?;
     let cur = Current {
         branch: name.to_string(),
         onto: br.parent,
         onto_sha: t.parent,
         old_tip: t.branch,
-        worktree: Some(git.toplevel()?),
+        worktree: Some(worktree),
     };
     Ok(Step::Rebase(cur, base))
 }
@@ -454,16 +472,52 @@ fn recover_base(git: &Git, parent_ref: &str, tip: &str) -> Result<Option<String>
     Ok(None)
 }
 
-fn ensure_not_in_other_worktree(git: &Git, name: &str) -> Result<()> {
-    let here = git.toplevel()?;
-    let here = here.canonicalize().unwrap_or(here);
-    for (path, branch) in git.worktree_branches()? {
-        let path = path.canonicalize().unwrap_or(path);
-        if branch == name && path != here {
-            return Err(Error::BranchInOtherWorktree(name.to_string()));
-        }
+/// The worktree to rebase the branch in: the one that has it checked out, if that
+/// is possible, else the current one.
+fn worktree_for(git: &Git, name: &str) -> Result<PathBuf> {
+    let (here, others): (Vec<_>, Vec<_>) = git
+        .worktrees()?
+        .into_iter()
+        .filter(|w| w.branch.as_deref() == Some(name))
+        .partition(|w| w.current);
+    let Some(other) = others.first() else {
+        return git.toplevel();
+    };
+    let reason = if here.len() + others.len() > 1 {
+        Some("it is checked out in several worktrees".to_string())
+    } else if !other.exists() {
+        Some("its directory is gone".to_string())
+    } else if let Some(what) = other.unfinished() {
+        Some(format!("{what} is in progress there"))
+    } else if git.at(&other.path).is_dirty()? {
+        Some("it has uncommitted changes".to_string())
+    } else {
+        None
+    };
+    match reason {
+        None => Ok(other.path.clone()),
+        Some(reason) => Err(Error::BranchInOtherWorktree {
+            branch: name.to_string(),
+            missing: !other.exists(),
+            path: other.path.clone(),
+            reason,
+        }),
     }
-    Ok(())
+}
+
+/// `rebased_in_worktrees` of the JSON output.
+pub fn elsewhere_json(op: &Op) -> Value {
+    op.elsewhere
+        .iter()
+        .map(|(b, p)| json!({ "branch": b, "worktree": p }))
+        .collect()
+}
+
+/// The same for the text output.
+pub fn elsewhere_lines(op: &Op) -> impl Iterator<Item = String> {
+    op.elsewhere
+        .iter()
+        .map(|(b, p)| format!("rebased `{b}` in worktree {}", p.display()))
 }
 
 #[cfg(test)]
@@ -503,6 +557,7 @@ mod tests {
             updated: updated.iter().map(|s| s.to_string()).collect(),
             push: false,
             sync: Default::default(),
+            elsewhere: vec![],
             running: false,
         }
     }

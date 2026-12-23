@@ -176,14 +176,58 @@ impl Git {
         Ok(self.rebasing()?.is_some())
     }
 
-    /// Paths of all worktrees, including the ones whose directory is gone.
-    pub fn worktrees(&self) -> Result<Vec<PathBuf>> {
-        Ok(self
-            .run(&["worktree", "list", "--porcelain"])?
-            .lines()
-            .filter_map(|l| l.strip_prefix("worktree "))
-            .map(PathBuf::from)
-            .collect())
+    /// All worktrees, including the ones whose directory is gone.
+    pub fn worktrees(&self) -> Result<Vec<Worktree>> {
+        let common = self
+            .common_dir()?
+            .ok_or_else(|| Error::GitFailed("not inside a git repository".into()))?;
+        let here = self.run(&["rev-parse", "--absolute-git-dir"])?;
+        let here = canonical(Path::new(&here));
+        // `<common>/worktrees/<id>/gitdir` points to `<path>/.git` of a linked worktree
+        let linked: Vec<(PathBuf, PathBuf)> = std::fs::read_dir(common.join("worktrees"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let git_dir = entry.path();
+                let link = std::fs::read_to_string(git_dir.join("gitdir")).ok()?;
+                let path = git_dir.join(link.trim_end()).parent()?.to_path_buf();
+                Some((canonical(&path), git_dir))
+            })
+            .collect();
+
+        let mut out: Vec<Worktree> = Vec::new();
+        for line in self.run(&["worktree", "list", "--porcelain"])?.lines() {
+            if let Some(path) = line.strip_prefix("worktree ") {
+                let path = PathBuf::from(path);
+                // the first one is the main worktree
+                let git_dir = if out.is_empty() {
+                    Some(common.clone())
+                } else {
+                    let path = canonical(&path);
+                    linked
+                        .iter()
+                        .find(|(p, _)| *p == path)
+                        .map(|(_, d)| d.clone())
+                };
+                out.push(Worktree {
+                    current: git_dir.as_deref().is_some_and(|d| canonical(d) == here),
+                    path,
+                    git_dir,
+                    branch: None,
+                });
+            } else if let Some(branch) = line.strip_prefix("branch refs/heads/")
+                && let Some(worktree) = out.last_mut()
+            {
+                worktree.branch = Some(branch.to_string());
+            }
+        }
+        for worktree in &mut out {
+            if let Some(branch) = worktree.git_dir.as_deref().and_then(detached_from) {
+                worktree.branch = Some(branch);
+            }
+        }
+        Ok(out)
     }
 
     /// Commits a ref pointed to over time, newest first.
@@ -208,21 +252,57 @@ impl Git {
         self.run(&["rev-parse", "--show-toplevel"])
             .map(PathBuf::from)
     }
+}
 
-    /// `(worktree path, branch)` for every worktree that has a branch checked out.
-    pub fn worktree_branches(&self) -> Result<Vec<(PathBuf, String)>> {
-        let raw = self.run(&["worktree", "list", "--porcelain"])?;
-        let mut out = Vec::new();
-        let mut path = None;
-        for line in raw.lines() {
-            if let Some(p) = line.strip_prefix("worktree ") {
-                path = Some(PathBuf::from(p));
-            } else if let Some(b) = line.strip_prefix("branch refs/heads/")
-                && let Some(p) = &path
-            {
-                out.push((p.clone(), b.to_string()));
-            }
-        }
-        Ok(out)
+pub struct Worktree {
+    pub path: PathBuf,
+    git_dir: Option<PathBuf>,
+    /// Branch checked out, or being rebased or bisected there (git then reports the
+    /// worktree as detached).
+    pub branch: Option<String>,
+    /// The worktree the commands run in.
+    pub current: bool,
+}
+
+impl Worktree {
+    /// False if the directory is gone.
+    pub fn exists(&self) -> bool {
+        self.path.join(".git").exists()
     }
+
+    /// What is unfinished there, if anything.
+    pub fn unfinished(&self) -> Option<&'static str> {
+        let dir = self.git_dir.as_deref()?;
+        [
+            ("rebase-merge", "a rebase"),
+            ("rebase-apply", "a rebase"),
+            ("MERGE_HEAD", "a merge"),
+            ("CHERRY_PICK_HEAD", "a cherry-pick"),
+            ("REVERT_HEAD", "a revert"),
+            ("sequencer", "a cherry-pick or revert"),
+            ("BISECT_LOG", "a bisect"),
+        ]
+        .into_iter()
+        .find(|(file, _)| dir.join(file).exists())
+        .map(|(_, what)| what)
+    }
+}
+
+/// The branch of a rebase or bisect in the worktree of `git_dir`.
+fn detached_from(git_dir: &Path) -> Option<String> {
+    [
+        "rebase-merge/head-name",
+        "rebase-apply/head-name",
+        "BISECT_START",
+    ]
+    .into_iter()
+    .find_map(|file| std::fs::read_to_string(git_dir.join(file)).ok())
+    .map(|s| {
+        let s = s.trim();
+        s.strip_prefix("refs/heads/").unwrap_or(s).to_string()
+    })
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }

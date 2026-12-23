@@ -124,6 +124,9 @@ pub struct Op {
     pub push: bool,
     #[serde(default)]
     pub sync: SyncData,
+    /// `(branch, worktree)` rebased outside the worktree of the operation.
+    #[serde(default)]
+    pub elsewhere: Vec<(String, PathBuf)>,
     /// False once the operation has stopped on a conflict. True while it runs, so
     /// finding it in `op.json` without a lock holder means it was interrupted.
     #[serde(default)]
@@ -319,6 +322,7 @@ mod tests {
                 trunk_tip: None,
                 scope: vec!["b".into()],
             },
+            elsewhere: vec![],
             running: false,
         }
     }

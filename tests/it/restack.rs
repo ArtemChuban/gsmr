@@ -154,6 +154,8 @@ fn branch_checked_out_elsewhere_is_not_clobbered() {
     let p = wt.path().join("other");
     r.git(&["worktree", "add", "-q", p.to_str().unwrap(), "feat-b"]);
     r.git(&["switch", "-q", "feat-a"]);
+    std::fs::write(p.join("t"), "x").unwrap();
+    r.git(&["-C", p.to_str().unwrap(), "add", "t"]);
     let before = r.rev("feat-b");
     assert_eq!(r.gsmr_err(&["restack"]), "branch_in_other_worktree");
     assert_eq!(r.rev("feat-b"), before);
@@ -295,18 +297,6 @@ fn restack_refuses_dirty_tree_and_untracked_current_branch() {
 }
 
 #[test]
-fn branch_checked_out_in_another_worktree() {
-    let r = chain();
-    r.git(&["switch", "-q", "feat-a"]);
-    r.amend("amended");
-    let wt = tempfile::tempdir().unwrap();
-    let wt_path = wt.path().join("wt");
-    r.git(&["worktree", "add", "-q", wt_path.to_str().unwrap(), "feat-b"]);
-    assert_eq!(r.gsmr_err(&["restack"]), "branch_in_other_worktree");
-    assert_eq!(r.git(&["symbolic-ref", "--short", "HEAD"]), "feat-a");
-}
-
-#[test]
 fn restack_push_pushes_rewritten_branches() {
     let r = Repo::new().with_origin();
     r.branch("feat-a", 1);
@@ -373,6 +363,7 @@ fn blocked_descendant_is_found_before_anything_is_rewritten() {
     let wt = tempfile::tempdir().unwrap();
     let p = wt.path().join("wt");
     r.git(&["worktree", "add", "-q", p.to_str().unwrap(), "feat-b"]);
+    r.git(&["-C", p.to_str().unwrap(), "bisect", "start"]);
     r.git(&["switch", "-q", "feat-a"]);
     let before = r.rev("feat-a");
     assert_eq!(r.gsmr_err(&["restack"]), "branch_in_other_worktree");

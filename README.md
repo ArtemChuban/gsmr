@@ -71,6 +71,8 @@ State lives in `<git-common-dir>/gsmr` (`state.json`, `op.json`), so it is share
 
 gsmr pushes only on request (`restack --push`, `sync --push`). Otherwise, after `restack` or `sync` it prints the `git push` command. Both cover the rewritten branches and the branches of the stack that are already on the remote but have local changes, such as an amended parent. The push uses `--force-with-lease --force-if-includes`, so git rejects it if somebody else has pushed commits you do not have.
 
+A branch that is checked out in another worktree is rebased in that worktree, which stays on it. The worktree must be clean (untracked files do not count) and have no unfinished rebase, merge, cherry-pick, revert or bisect; otherwise `restack` and `sync` change nothing and fail with `branch_in_other_worktree`. `sync` does not delete a merged branch that is checked out in another worktree.
+
 `sync` treats a branch as merged only if all of its commits are in the merged MR or in the trunk. Otherwise the branch is kept and a warning is printed.
 
 ## Conflicts

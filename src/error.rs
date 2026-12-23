@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -37,8 +39,15 @@ pub enum Error {
         "cannot restore the base of `{branch}`: no version of `{parent}` in its reflog is an ancestor of `{branch}`"
     )]
     BaseLost { branch: String, parent: String },
-    #[error("branch `{0}` is checked out in another worktree")]
-    BranchInOtherWorktree(String),
+    /// The worktree that has the branch checked out cannot be rebased in.
+    #[error("branch `{branch}` is checked out in another worktree {}: {reason}", .path.display())]
+    BranchInOtherWorktree {
+        branch: String,
+        path: PathBuf,
+        reason: String,
+        /// The directory of the worktree is gone.
+        missing: bool,
+    },
     #[error("{0}")]
     GlabFailed(String),
     #[error("{0}")]
@@ -73,7 +82,7 @@ impl Error {
             Error::InvalidBase(_) => "invalid_base",
             Error::NoOperation => "no_operation",
             Error::BaseLost { .. } => "base_lost",
-            Error::BranchInOtherWorktree(_) => "branch_in_other_worktree",
+            Error::BranchInOtherWorktree { .. } => "branch_in_other_worktree",
             Error::GlabFailed(_) => "glab_failed",
             Error::State(_) => "state_error",
             Error::GitFailed(_) => "git_failed",
@@ -108,8 +117,11 @@ impl Error {
             Error::BaseLost { branch, .. } => format!(
                 "find the commit of the parent the branch was built on and pass it: `gsmr track {branch} --base <sha>`"
             ),
-            Error::BranchInOtherWorktree(_) => {
-                "switch that worktree to another branch (or remove it), then retry".into()
+            Error::BranchInOtherWorktree { missing: true, .. } => {
+                "run `git worktree prune`, then retry".into()
+            }
+            Error::BranchInOtherWorktree { .. } => {
+                "commit or stash the changes there, or finish what is in progress (or switch that worktree to another branch), then retry".into()
             }
             Error::GlabFailed(_) => {
                 "check that `glab` is installed and authenticated (`glab auth status`) and that the repository has a GitLab remote".into()
@@ -153,7 +165,12 @@ mod tests {
                 branch: s(),
                 parent: s(),
             },
-            Error::BranchInOtherWorktree(s()),
+            Error::BranchInOtherWorktree {
+                branch: s(),
+                path: "/x".into(),
+                reason: s(),
+                missing: false,
+            },
             Error::GlabFailed(s()),
             Error::State(s()),
             Error::GitFailed(s()),
@@ -196,10 +213,14 @@ mod tests {
             .code(),
             "has_children"
         );
-        assert_eq!(
-            Error::BranchInOtherWorktree("a".into()).code(),
-            "branch_in_other_worktree"
-        );
+        let e = Error::BranchInOtherWorktree {
+            branch: "a".into(),
+            path: "/gone".into(),
+            reason: "r".into(),
+            missing: true,
+        };
+        assert_eq!(e.code(), "branch_in_other_worktree");
+        assert!(e.hint().unwrap().contains("git worktree prune"));
     }
 
     #[test]

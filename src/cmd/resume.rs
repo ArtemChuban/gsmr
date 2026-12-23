@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use super::Ctx;
-use super::restack::{complete, conflict_out, drive, restore_original};
+use super::restack::{complete, conflict_out, drive, preflight, restore_original};
 use super::sync::apply_to_state;
 use crate::error::{Error, Result};
 use crate::git::Git;
 use crate::output::Out;
-use crate::state::{Current, Op};
+use crate::state::{Current, Op, State};
 
 pub fn run_continue(ctx: &Ctx) -> Result<Out> {
     let _lock = ctx.store.lock()?;
@@ -44,6 +44,7 @@ pub fn run_continue(ctx: &Ctx) -> Result<Out> {
                     cur.branch
                 )));
             }
+            ensure_worktrees(ctx, &st, &op, Some(&cur.branch))?;
             ctx.store.save_op(&op)?;
             let out = there.output(&["rebase", "--continue"])?;
             if !out.status.success() {
@@ -71,7 +72,19 @@ pub fn run_continue(ctx: &Ctx) -> Result<Out> {
             return Err(not_rebased(&cur));
         }
     }
+    ensure_worktrees(ctx, &st, &op, None)?;
     drive(ctx, &mut st, &mut op, interrupted)
+}
+
+/// Fails while nothing has changed yet if a worktree the queue needs cannot be
+/// rebased in. Other problems are left to the operation itself.
+fn ensure_worktrees(ctx: &Ctx, st: &State, op: &Op, moved: Option<&str>) -> Result<()> {
+    let mut st = st.clone();
+    apply_to_state(&mut st, &op.sync);
+    match preflight(ctx, &st, &op.queue, op.operation == "sync", moved) {
+        Err(e @ Error::BranchInOtherWorktree { .. }) => Err(e),
+        _ => Ok(()),
+    }
 }
 
 fn not_rebased(cur: &Current) -> Error {
@@ -86,7 +99,8 @@ fn not_rebased(cur: &Current) -> Error {
 /// for in every worktree, and the operation started where it is.
 fn locate(ctx: &Ctx, op: &mut Op) -> Result<PathBuf> {
     if let Some(cur) = op.current.as_mut().filter(|c| c.worktree.is_none()) {
-        for path in ctx.git.worktrees()? {
+        for worktree in ctx.git.worktrees()? {
+            let path = worktree.path;
             if exists(&path) && ctx.git.at(&path).rebasing()? == Some(Some(cur.branch.clone())) {
                 cur.worktree = Some(path);
                 break;

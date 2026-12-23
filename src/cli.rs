@@ -99,7 +99,10 @@ Examples:
   gsmr restack --all    # every tracked tree
   gsmr restack --push   # restack, then push the changed branches
 
-Branches whose parent still equals their base are left untouched. On a conflict
+Branches whose parent still equals their base are left untouched. A branch checked
+out in another worktree is rebased there; that worktree must be clean and have no
+unfinished rebase, merge, cherry-pick, revert or bisect, otherwise nothing is
+changed (error `branch_in_other_worktree`). On a conflict
 gsmr stops with exit code 2 and prints the files and the next step; resolve them,
 `git add` the files and run `gsmr continue` (or `gsmr abort`). Afterwards push with
 the `push` command from the output, or pass --push to let gsmr run it (also after
@@ -125,7 +128,9 @@ an MR, a branch whose commits are already in `<remote>/<trunk>`); re-parent thei
 children onto the merged branch's parent; rebase the stack onto `<remote>/<trunk>`;
 retarget MRs whose target branch differs from the tracked parent (`glab mr update`);
 delete merged local branches and untrack them (if one was checked out, switch to its
-parent). A branch with commits that are not in its merged MR is kept, with a warning. Conflicts stop with exit code 2: `gsmr continue` / `gsmr abort`, as for restack.
+parent). A branch with commits that are not in its merged MR is kept, with a warning;
+a merged branch checked out in another worktree is not deleted. Other worktrees and
+conflicts are handled as for restack (exit code 2: `gsmr continue` / `gsmr abort`).
 Nothing is pushed unless you pass --push; otherwise push the branches listed in `push`
 yourself. Needs `glab`.")]
     Sync {
