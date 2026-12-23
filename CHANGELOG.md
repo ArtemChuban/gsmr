@@ -7,6 +7,11 @@
 - `continue` and `abort` work from any worktree of the repository: `op.json` remembers where the operation was started and where its rebase stopped. Previously `abort` run elsewhere reported success while the rebase stayed unfinished and could no longer be continued.
 - `abort` removes the operation only after the rebase is cancelled or found to be gone. If the worktree was removed, `abort` clears the operation and says so (`missing_worktrees` in `--json` output).
 - The conflict output and the `operation_in_progress` error name the worktree (`worktree` in `--json` output).
+- An operation interrupted by a signal or a crash can be finished with `continue` or cancelled with `abort`: `op.json` is written before anything changes, and `continue` reads from git how far the rebase got. An interrupted `sync` no longer forgets which branches were merged.
+- A killed gsmr no longer leaves a lock behind. The lock is now an OS lock on `<git-common-dir>/gsmr/lock`; a `state.lock` left by an older version is ignored.
+- The checks for an unfinished operation and uncommitted changes are made under the lock, so another process cannot slip in between.
+- `continue` starts the rebase again if the branch is where it was before it (e.g. after `git rebase --abort` by hand). Previously it was refused.
+- `sync` moves the local trunk branch only after every merge request lookup has succeeded.
 
 ## 0.2.4
 

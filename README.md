@@ -56,7 +56,7 @@ gsmr sync        # fetch, re-parent, rebase onto fresh main, retarget MRs, delet
 | `ls [--all] [--remote]` | Show the tree. `--remote` adds MR state, draft flag, pipeline status and target mismatches. |
 | `restack [--all] [--push]` | Rebase branches onto their parents. Default scope: the current stack. `--push` pushes the changed branches. |
 | `sync [--all] [--push]` | Fetch, find merged branches, move the stack onto the fresh trunk, retarget MRs, delete merged branches. `--push` pushes the changed branches. |
-| `continue` / `abort` | Resume or cancel an operation stopped by a conflict. |
+| `continue` / `abort` | Resume or cancel an operation stopped by a conflict or interrupted. |
 | `completions <shell>` | Print a shell completion script (bash, zsh, fish, elvish, powershell). |
 
 Run `gsmr <command> --help` for details and examples.
@@ -67,7 +67,7 @@ For every tracked branch gsmr stores its parent and a `base`: the commit of the 
 
 Branch status in `ls`: `ok`, `needs-restack`, `missing`.
 
-State lives in `<git-common-dir>/gsmr` (`state.json`, `op.json`), so it is shared by worktrees and never committed. The trunk and remote are detected once from `refs/remotes/origin/HEAD`.
+State lives in `<git-common-dir>/gsmr` (`state.json`, `op.json`), so it is shared by worktrees and never committed. Commands that change it hold an OS lock on the `lock` file there, which is released when the process ends. `op.json` is the journal of an unfinished operation: it is written before the first change, and what has happened since is read from git. The trunk and remote are detected once from `refs/remotes/origin/HEAD`.
 
 gsmr pushes only on request (`restack --push`, `sync --push`). Otherwise, after `restack` or `sync` it prints the `git push` command. Both cover the rewritten branches and the branches of the stack that are already on the remote but have local changes, such as an amended parent. The push uses `--force-with-lease --force-if-includes`, so git rejects it if somebody else has pushed commits you do not have.
 
@@ -75,9 +75,11 @@ gsmr pushes only on request (`restack --push`, `sync --push`). Otherwise, after 
 
 ## Conflicts
 
-`restack` and `sync` stop on a rebase conflict with exit code 2 and list the files. Resolve them, `git add` the files, then run `gsmr continue`, or run `gsmr abort`. While an operation is stopped, other commands are refused.
+`restack` and `sync` stop on a rebase conflict with exit code 2 and list the files. Resolve them, `git add` the files, then run `gsmr continue`, or run `gsmr abort`. While an operation is stopped, other commands that change branches or gsmr data are refused.
 
 The output names the worktree where the conflicts are. `gsmr continue` and `gsmr abort` can be run from any worktree of the repository: they act where the operation was started and where the rebase stopped. If that worktree has been removed, `gsmr abort` clears the operation.
+
+An operation interrupted by a signal or a crash is resumed the same way: `gsmr continue` finishes it, `gsmr abort` cancels it. If git is still running or left an `index.lock` behind, they fail and keep the operation, so they can be retried.
 
 ## Scripting
 

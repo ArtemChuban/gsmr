@@ -112,15 +112,10 @@ fn ls_remote_skips_mr_cache_while_locked() {
     let m = r#"{"iid":5,"state":"opened","source_branch":"feat-a","target_branch":"main"}"#;
     r.fake_mr_list("feat-a", &format!("[{m}]"));
     r.fake_mr_view(5, m);
-    let lock = r.path().join(".git/gsmr/state.lock");
-    std::fs::write(&lock, "").unwrap();
+    let _lock = r.hold_lock();
     let v = r.gsmr_ok(&["ls", "--remote"]);
     assert_eq!(v["tree"][0]["mr"], 5);
     assert!(r.state_json()["branches"]["feat-a"].get("mr").is_none());
-    assert!(
-        lock.exists(),
-        "a lock held by another process is left alone"
-    );
 }
 
 #[test]

@@ -119,19 +119,27 @@ fn continue_after_user_finished_rebase_by_hand() {
 }
 
 #[test]
-fn continue_after_user_aborted_rebase_by_hand_is_refused() {
+fn continue_after_user_aborted_rebase_by_hand_starts_it_again() {
     let r = conflicting_extra_commit();
     assert_eq!(r.gsmr_code(&["restack"]), 2);
     r.git(&["rebase", "--abort"]);
     let (code, v) = r.gsmr(&["continue"]);
+    assert_eq!(code, 2, "{v}");
+    assert_eq!(v["branch"], "feat-b");
+    r.gsmr_ok(&["abort"]);
+}
+
+#[test]
+fn continue_is_refused_when_the_branch_was_moved_instead() {
+    let r = conflicting_extra_commit();
+    assert_eq!(r.gsmr_code(&["restack"]), 2);
+    r.git(&["rebase", "--abort"]);
+    r.git(&["commit", "-q", "--allow-empty", "-m", "moved"]);
+    let (code, v) = r.gsmr(&["continue"]);
     assert_eq!(code, 1);
     assert_eq!(v["error"]["code"], "git_failed");
-    assert!(
-        v["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("gsmr abort")
-    );
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(message.contains("gsmr abort"), "{message}");
     // op survives so that abort can clean up
     assert!(r.path().join(".git/gsmr/op.json").exists());
     r.gsmr_ok(&["abort"]);

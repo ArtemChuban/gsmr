@@ -136,12 +136,13 @@ yourself. Needs `glab`.")]
         #[arg(short, long)]
         push: bool,
     },
-    /// Continue an operation stopped by a conflict
+    /// Continue an operation stopped by a conflict or interrupted
     #[command(after_help = "\
 Resolve the conflicts in the worktree named in the output and `git add` the files
-first. Works from any worktree of the repository.")]
+first. Also finishes an operation that was interrupted (e.g. the process was
+killed). Works from any worktree of the repository.")]
     Continue,
-    /// Cancel an operation stopped by a conflict
+    /// Cancel an operation stopped by a conflict or interrupted
     #[command(after_help = "\
 Aborts the rebase in progress and returns to the original branch. Branches that
 were already aligned stay aligned. Works from any worktree of the repository.")]

@@ -2,6 +2,7 @@
 
 mod common;
 mod fixtures;
+mod interrupt;
 
 mod binaries;
 mod cli;

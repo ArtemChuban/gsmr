@@ -92,6 +92,9 @@ pub struct SyncData {
     /// `(old, new)`: the remote default branch was renamed and the stored trunk followed it.
     #[serde(default)]
     pub trunk_changed: Option<(String, String)>,
+    /// Commit the local trunk branch still has to be fast-forwarded to.
+    #[serde(default)]
+    pub trunk_tip: Option<String>,
     /// Problems found before the rebase, reported at the end.
     #[serde(default)]
     pub warnings: Vec<String>,
@@ -100,7 +103,7 @@ pub struct SyncData {
     pub scope: Vec<String>,
 }
 
-/// `op.json`: an operation interrupted by a conflict.
+/// `op.json`: the journal of an unfinished operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Op {
     pub operation: String,
@@ -121,6 +124,10 @@ pub struct Op {
     pub push: bool,
     #[serde(default)]
     pub sync: SyncData,
+    /// False once the operation has stopped on a conflict. True while it runs, so
+    /// finding it in `op.json` without a lock holder means it was interrupted.
+    #[serde(default)]
+    pub running: bool,
 }
 
 /// On-disk location of gsmr data: `<git-common-dir>/gsmr`.
@@ -129,12 +136,9 @@ pub struct Store {
     dir: PathBuf,
 }
 
-pub struct Lock(PathBuf);
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
+/// The OS lock on `<dir>/lock`; the kernel releases it when the process ends.
+pub struct Lock {
+    _file: fs::File,
 }
 
 fn io_err(what: &str, e: std::io::Error) -> Error {
@@ -199,24 +203,25 @@ impl Store {
         }
     }
 
+    /// The file is never removed: a process could lock the removed one while another
+    /// creates and locks a new one. (`state.lock` of older versions is ignored.)
     pub fn lock(&self) -> Result<Lock> {
         fs::create_dir_all(&self.dir).map_err(|e| io_err("cannot create gsmr dir", e))?;
-        let path = self.dir.join("state.lock");
-        fs::OpenOptions::new()
+        let path = self.dir.join("lock");
+        let file = fs::OpenOptions::new()
             .write(true)
-            .create_new(true)
+            .create(true)
+            .truncate(false)
             .open(&path)
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    Error::State(format!(
-                        "another gsmr process holds {} (remove it if it is stale)",
-                        path.display()
-                    ))
-                } else {
-                    io_err("cannot create lock", e)
-                }
-            })?;
-        Ok(Lock(path))
+            .map_err(|e| io_err("cannot create lock", e))?;
+        // not `file.try_lock()`: that is std's, newer than the MSRV
+        fs4::FileExt::try_lock(&file).map_err(|e| match e {
+            fs4::TryLockError::WouldBlock => {
+                Error::State(format!("another gsmr process holds {}", path.display()))
+            }
+            fs4::TryLockError::Error(e) => io_err("cannot lock", e),
+        })?;
+        Ok(Lock { _file: file })
     }
 
     pub fn load(&self, git: &Git) -> Result<State> {
@@ -311,8 +316,10 @@ mod tests {
                 reparented: vec![("b".into(), "main".into())],
                 trunk_updated: true,
                 trunk_changed: None,
+                trunk_tip: None,
                 scope: vec!["b".into()],
             },
+            running: false,
         }
     }
 
@@ -438,6 +445,6 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = Store::new(d.path().join("deep").join("er"));
         let _l = s.lock().unwrap();
-        assert!(d.path().join("deep/er/gsmr/state.lock").exists());
+        assert!(d.path().join("deep/er/gsmr/lock").exists());
     }
 }

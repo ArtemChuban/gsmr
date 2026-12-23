@@ -209,6 +209,36 @@ esac
         self.raw(args, &[])
     }
 
+    /// Runs gsmr that is expected to be killed before it exits.
+    pub fn killed(&self, args: &[&str], envs: &[(&str, &str)]) {
+        let out = Command::new(env!("CARGO_BIN_EXE_gsmr"))
+            .args(args)
+            .current_dir(self.path())
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .envs(self.envs.borrow().iter().map(|(k, v)| (k, v)))
+            .envs(envs.iter().copied())
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            None,
+            "gsmr {args:?} was not killed: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// Holds the gsmr lock the way another process would.
+    pub fn hold_lock(&self) -> std::fs::File {
+        let file = std::fs::File::create(self.path().join(".git/gsmr/lock")).unwrap();
+        fs4::FileExt::try_lock(&file).unwrap();
+        file
+    }
+
     /// Like `text` with extra environment variables.
     pub fn raw(&self, args: &[&str], envs: &[(&str, &str)]) -> (i32, String, String) {
         let out = Command::new(env!("CARGO_BIN_EXE_gsmr"))

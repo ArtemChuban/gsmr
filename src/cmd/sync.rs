@@ -12,8 +12,8 @@ use crate::output::Out;
 use crate::state::{Branch, Op, State, SyncData};
 
 pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
-    ctx.require_idle_and_clean()?;
     let _lock = ctx.store.lock()?;
+    ctx.require_idle_and_clean()?;
     let mut st = ctx.load()?;
     let git = &ctx.git;
 
@@ -27,7 +27,8 @@ pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
         .rev_parse(&trunk_ref)?
         .ok_or_else(|| Error::GitFailed(format!("`{trunk_ref}` does not exist after fetch")))?;
 
-    let trunk_updated = fast_forward_trunk(ctx, &st, &trunk_tip)?;
+    // applied later, once `op.json` records it
+    let trunk_updated = can_fast_forward(ctx, &st, &trunk_tip)?;
 
     // find merged branches (nothing is modified until every lookup succeeded)
     let mut merged: Vec<String> = Vec::new();
@@ -104,7 +105,6 @@ pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
         .filter(|n| st.branches.contains_key(n))
         .collect();
     preflight(ctx, &st, &queue, true)?;
-    ctx.store.save(&st)?;
 
     let mut op = Op {
         operation: "sync".into(),
@@ -115,6 +115,7 @@ pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
         sync: SyncData {
             trunk_updated,
             trunk_changed,
+            trunk_tip: trunk_updated.then_some(trunk_tip),
             merged: merged_with_parent,
             reparented,
             warnings,
@@ -124,8 +125,47 @@ pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
         rewritten: vec![],
         updated: vec![],
         push,
+        running: true,
     };
-    drive(ctx, &mut st, &mut op)
+    drive(ctx, &mut st, &mut op, false)
+}
+
+/// Makes the changes `sync` decided on: the local trunk branch and `state.json`.
+/// Safe to repeat: `continue` does so after an interruption.
+pub fn apply(ctx: &Ctx, st: &mut State, sync: &mut SyncData) -> Result<()> {
+    apply_to_state(st, sync);
+    if let Some(tip) = &sync.trunk_tip {
+        if !fast_forward_trunk(ctx, st, tip)? {
+            let local = ctx.git.rev_parse(&format!("refs/heads/{}", st.trunk))?;
+            sync.trunk_updated = local.as_ref() == Some(tip);
+        }
+        sync.trunk_tip = None;
+    }
+    ctx.store.save(st)
+}
+
+/// The part of `apply` that only concerns gsmr's own data.
+pub fn apply_to_state(st: &mut State, sync: &SyncData) {
+    if let Some((old, new)) = &sync.trunk_changed {
+        rename_trunk(st, old, new);
+    }
+    for (name, parent) in &sync.reparented {
+        if let Some(b) = st.branches.get_mut(name) {
+            b.parent = parent.clone();
+        }
+    }
+    for (name, _) in &sync.merged {
+        st.branches.remove(name);
+    }
+}
+
+fn rename_trunk(st: &mut State, old: &str, new: &str) {
+    st.trunk = new.to_string();
+    for b in st.branches.values_mut() {
+        if b.parent == old {
+            b.parent = new.to_string();
+        }
+    }
 }
 
 /// True if deleting the branch loses nothing: every commit of its own is in the merged
@@ -187,36 +227,38 @@ fn follow_remote_head(ctx: &Ctx, st: &mut State) -> Result<Option<(String, Strin
     {
         return Ok(None);
     }
-    let old = std::mem::replace(&mut st.trunk, head.clone());
-    for b in st.branches.values_mut() {
-        if b.parent == old {
-            b.parent = head.clone();
-        }
-    }
-    ctx.store.save(st)?;
+    let old = st.trunk.clone();
+    rename_trunk(st, &old, &head);
     Ok(Some((old, head)))
 }
 
-/// Moves the local trunk branch to the fetched one when that is a fast-forward, so
-/// that `ls` and `restack` see the same trunk as `sync`. Skipped if the branch is
-/// checked out in another worktree. Returns whether it moved.
-fn fast_forward_trunk(ctx: &Ctx, st: &State, remote_tip: &str) -> Result<bool> {
+/// Whether `fast_forward_trunk` would move the local trunk branch: it is behind the
+/// fetched one and not checked out in another worktree.
+fn can_fast_forward(ctx: &Ctx, st: &State, remote_tip: &str) -> Result<bool> {
     let git = &ctx.git;
-    let local_ref = format!("refs/heads/{}", st.trunk);
-    let Some(local_tip) = git.rev_parse(&local_ref)? else {
+    let Some(local_tip) = git.rev_parse(&format!("refs/heads/{}", st.trunk))? else {
         return Ok(false);
     };
     if local_tip == remote_tip || !git.is_ancestor(&local_tip, remote_tip)? {
         return Ok(false);
     }
-    if git.current_branch()?.as_deref() == Some(st.trunk.as_str()) {
-        git.run(&["merge", "-q", "--ff-only", remote_tip])?;
-        return Ok(true);
-    }
-    if git.worktree_branches()?.iter().any(|(_, b)| *b == st.trunk) {
+    Ok(git.current_branch()?.as_deref() == Some(st.trunk.as_str())
+        || !git.worktree_branches()?.iter().any(|(_, b)| *b == st.trunk))
+}
+
+/// Moves the local trunk branch to the fetched one when that is a fast-forward, so
+/// that `ls` and `restack` see the same trunk as `sync`. Returns whether it moved.
+fn fast_forward_trunk(ctx: &Ctx, st: &State, remote_tip: &str) -> Result<bool> {
+    if !can_fast_forward(ctx, st, remote_tip)? {
         return Ok(false);
     }
-    git.run(&["update-ref", &local_ref, remote_tip, &local_tip])?;
+    let git = &ctx.git;
+    if git.current_branch()?.as_deref() == Some(st.trunk.as_str()) {
+        git.run(&["merge", "-q", "--ff-only", remote_tip])?;
+    } else {
+        let local_ref = format!("refs/heads/{}", st.trunk);
+        git.run(&["update-ref", &local_ref, remote_tip])?;
+    }
     Ok(true)
 }
 

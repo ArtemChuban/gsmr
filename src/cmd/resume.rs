@@ -3,10 +3,12 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use super::Ctx;
-use super::restack::{conflict_out, drive, restore_original, set_base};
+use super::restack::{complete, conflict_out, drive, restore_original};
+use super::sync::apply_to_state;
 use crate::error::{Error, Result};
+use crate::git::Git;
 use crate::output::Out;
-use crate::state::Op;
+use crate::state::{Current, Op};
 
 pub fn run_continue(ctx: &Ctx) -> Result<Out> {
     let _lock = ctx.store.lock()?;
@@ -25,39 +27,58 @@ pub fn run_continue(ctx: &Ctx) -> Result<Out> {
     }
     let ctx = &ctx.in_worktree(&origin);
     let git = &ctx.git;
+    let interrupted = op.running;
+    op.running = true;
 
-    if let Some(cur) = op.current.take() {
-        let there = git.at(cur.worktree.as_ref().expect("located"));
-        if there.rebase_in_progress()? {
+    // where the operation stands is read from git, not from `op.json`
+    if let Some(cur) = op.current.clone() {
+        let path = cur.worktree.as_ref().expect("located");
+        let there = git.at(path);
+        let done =
+            |git: &Git| git.is_ancestor(&cur.onto_sha, &format!("refs/heads/{}", cur.branch));
+        if let Some(head) = there.rebasing()? {
+            if let Some(other) = head.filter(|b| *b != cur.branch) {
+                return Err(Error::GitFailed(format!(
+                    "{} is rebasing `{other}`, not `{}`: finish or abort that rebase first",
+                    path.display(),
+                    cur.branch
+                )));
+            }
+            ctx.store.save_op(&op)?;
             let out = there.output(&["rebase", "--continue"])?;
             if !out.status.success() {
                 if there.rebase_in_progress()? {
                     // unresolved files, or the next commit conflicts
-                    op.current = Some(cur);
-                    return conflict_out(ctx, &op);
+                    return conflict_out(ctx, &mut op);
                 }
                 return Err(Error::GitFailed(format!(
                     "git rebase --continue failed: {}",
                     String::from_utf8_lossy(&out.stderr).trim()
                 )));
             }
-        } else if !git.is_ancestor(&cur.onto_sha, &format!("refs/heads/{}", cur.branch))? {
-            op.current = Some(cur.clone());
-            return Err(Error::GitFailed(format!(
-                "no rebase is in progress and `{}` is not rebased onto `{}`; run `gsmr abort`",
-                cur.branch, cur.onto
-            )));
-        }
-        set_base(&mut st, &cur.branch, &cur.onto_sha);
-        let new_tip = git.rev_parse(&format!("refs/heads/{}", cur.branch))?;
-        if new_tip.as_deref() == Some(&cur.old_tip) {
-            op.updated.push(cur.branch);
+            if !done(git)? {
+                return Err(not_rebased(&cur));
+            }
+            complete(ctx, &mut st, &mut op)?;
+        } else if done(git)? {
+            complete(ctx, &mut st, &mut op)?;
+        } else if git.rev_parse(&format!("refs/heads/{}", cur.branch))? == Some(cur.old_tip.clone())
+        {
+            // the rebase has not started
+            op.queue.insert(0, cur.branch);
+            op.current = None;
         } else {
-            op.rewritten.push(cur.branch);
+            return Err(not_rebased(&cur));
         }
-        ctx.store.save(&st)?;
     }
-    drive(ctx, &mut st, &mut op)
+    drive(ctx, &mut st, &mut op, interrupted)
+}
+
+fn not_rebased(cur: &Current) -> Error {
+    Error::GitFailed(format!(
+        "no rebase is in progress and `{}` is not rebased onto `{}`; run `gsmr abort`",
+        cur.branch, cur.onto
+    ))
 }
 
 /// Returns the worktree the operation was started in and makes sure that `op` knows
@@ -99,6 +120,20 @@ pub fn run_abort(ctx: &Ctx) -> Result<Out> {
     let mut op = ctx.store.load_op()?.ok_or(Error::NoOperation)?;
     let origin = locate(ctx, &mut op)?;
     let mut missing: Vec<PathBuf> = Vec::new();
+    let current = op.current.as_ref().and_then(|c| c.worktree.clone());
+
+    // a git process left by a killed run would go on after the operation is gone
+    for path in current.iter().chain([&origin]).filter(|p| exists(p)) {
+        let lock = ctx.git.at(path).git_path("index.lock")?;
+        if lock.exists() {
+            return Err(Error::GitFailed(format!(
+                "{} exists: git is still running in {} or has crashed; nothing was changed, \
+                 retry `gsmr abort` when it is gone",
+                lock.display(),
+                path.display()
+            )));
+        }
+    }
 
     // `op.json` is removed only once the rebase is certainly gone
     if let Some(cur) = &op.current {
@@ -114,6 +149,22 @@ pub fn run_abort(ctx: &Ctx) -> Result<Out> {
             }
         } else {
             missing.push(path.clone());
+        }
+    }
+    // what was done before the interruption stays, so the state has to say so
+    let done = match &op.current {
+        Some(cur) => ctx
+            .git
+            .is_ancestor(&cur.onto_sha, &format!("refs/heads/{}", cur.branch))?,
+        None => false,
+    };
+    if done || op.operation == "sync" {
+        let mut st = ctx.load()?;
+        apply_to_state(&mut st, &op.sync);
+        if done {
+            complete(ctx, &mut st, &mut op)?;
+        } else {
+            ctx.store.save(&st)?;
         }
     }
     if exists(&origin) {
@@ -135,7 +186,12 @@ pub fn run_abort(ctx: &Ctx) -> Result<Out> {
             path.display()
         ));
     }
-    let merged: Vec<&String> = op.sync.merged.iter().map(|(b, _)| b).collect();
+    let mut merged: Vec<&String> = Vec::new();
+    for (name, _) in &op.sync.merged {
+        if ctx.git.ref_exists(&format!("refs/heads/{name}"))? {
+            merged.push(name);
+        }
+    }
     if !merged.is_empty() {
         text.push_str(&format!(
             "\nmerged branches left in git (no longer tracked): {}",

@@ -6,8 +6,8 @@ use crate::graph;
 use crate::output::Out;
 
 pub fn run(ctx: &Ctx, branch: String) -> Result<Out> {
-    ctx.require_idle()?;
     let _lock = ctx.store.lock()?;
+    ctx.require_idle()?;
     let mut st = ctx.load()?;
 
     if !st.branches.contains_key(&branch) {

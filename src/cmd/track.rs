@@ -7,8 +7,8 @@ use crate::output::Out;
 use crate::state::Branch;
 
 pub fn run(ctx: &Ctx, branch: String, parent: Option<String>, base: Option<String>) -> Result<Out> {
-    ctx.require_idle()?;
     let _lock = ctx.store.lock()?;
+    ctx.require_idle()?;
     let mut st = ctx.load()?;
     let git = &ctx.git;
 

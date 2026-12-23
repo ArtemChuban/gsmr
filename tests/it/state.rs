@@ -4,27 +4,28 @@ use crate::fixtures::chain;
 use serde_json::Value;
 
 #[test]
-fn stale_lock_blocks_writers_with_state_error() {
+fn held_lock_blocks_writers_with_state_error() {
     let r = chain();
-    std::fs::write(r.path().join(".git/gsmr/state.lock"), "").unwrap();
+    let lock = r.hold_lock();
     assert_eq!(r.gsmr_err(&["untrack", "feat-b"]), "state_error");
     assert_eq!(
         r.gsmr_err(&["track", "feat-b", "--parent", "main"]),
         "state_error"
     );
+    assert_eq!(r.gsmr_err(&["restack"]), "state_error");
     // readers don't need the lock
     r.gsmr_ok(&["ls"]);
-    std::fs::remove_file(r.path().join(".git/gsmr/state.lock")).unwrap();
+    drop(lock);
     r.gsmr_ok(&["untrack", "feat-b"]);
 }
 
 #[test]
-fn lock_file_is_removed_after_each_command() {
+fn lock_file_stays_and_state_lock_of_old_versions_is_ignored() {
     let r = chain();
+    std::fs::write(r.path().join(".git/gsmr/state.lock"), "").unwrap();
     r.gsmr_ok(&["restack"]);
-    assert!(!r.path().join(".git/gsmr/state.lock").exists());
-    let _ = r.gsmr_err(&["untrack", "feat-a"]); // has children
-    assert!(!r.path().join(".git/gsmr/state.lock").exists());
+    r.gsmr_ok(&["untrack", "feat-b"]);
+    assert!(r.path().join(".git/gsmr/lock").exists());
 }
 
 #[test]
@@ -82,5 +83,4 @@ fn state_is_shared_between_worktrees() {
 fn state_lives_in_common_dir() {
     let r = chain();
     assert!(r.path().join(".git/gsmr/state.json").exists());
-    assert!(!r.path().join(".git/gsmr/state.lock").exists());
 }

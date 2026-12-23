@@ -16,8 +16,8 @@ const REBASE: [&str; 3] = ["-c", "rebase.updateRefs=false", "rebase"];
 const PUSH_FLAGS: [&str; 2] = ["--force-with-lease", "--force-if-includes"];
 
 pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
-    ctx.require_idle_and_clean()?;
     let _lock = ctx.store.lock()?;
+    ctx.require_idle_and_clean()?;
     let mut st = ctx.load()?;
     let git = &ctx.git;
 
@@ -38,8 +38,9 @@ pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
         rewritten: vec![],
         updated: vec![],
         push,
+        running: true,
     };
-    drive(ctx, &mut st, &mut op)
+    drive(ctx, &mut st, &mut op, false)
 }
 
 /// Branches a command works on: everything, or the stack of the current branch.
@@ -63,9 +64,20 @@ pub fn select_scope(
     Ok(graph::stack_of(st, &cur))
 }
 
-/// Aligns the queued branches one by one. Stops with a conflict `Out` (exit 2)
-/// and leaves `op.json` behind; otherwise finishes and removes it.
-pub fn drive(ctx: &Ctx, st: &mut State, op: &mut Op) -> Result<Out> {
+/// Journals the operation and aligns the queued branches one by one. Stops with a
+/// conflict `Out` (exit 2) and leaves `op.json` behind; otherwise finishes and
+/// removes it. `resumed`: the run that was doing this was interrupted; `op.json`
+/// is then kept on errors too, since they may come from a git process it left behind.
+pub fn drive(ctx: &Ctx, st: &mut State, op: &mut Op, resumed: bool) -> Result<Out> {
+    // before the first change of a branch or of the state
+    ctx.store.save_op(op)?;
+    if op.operation == "sync" {
+        super::sync::apply(ctx, st, &mut op.sync).inspect_err(|_| {
+            if !resumed {
+                let _ = ctx.store.clear_op();
+            }
+        })?;
+    }
     match drive_inner(ctx, st, op) {
         Ok(Some(conflict)) => Ok(conflict),
         Ok(None) => {
@@ -81,7 +93,9 @@ pub fn drive(ctx: &Ctx, st: &mut State, op: &mut Op) -> Result<Out> {
         Err(e) => {
             // fail without leaving the user on a random branch
             restore_original(&ctx.git, op);
-            let _ = ctx.store.clear_op();
+            if !resumed {
+                let _ = ctx.store.clear_op();
+            }
             Err(partial(&ctx.git, op, e))
         }
     }
@@ -160,19 +174,60 @@ fn finish_restack(ctx: &Ctx, st: &State, op: &Op) -> Result<Out> {
 
 fn drive_inner(ctx: &Ctx, st: &mut State, op: &mut Op) -> Result<Option<Out>> {
     while let Some(name) = op.queue.first().cloned() {
-        op.queue.remove(0);
-        match align(ctx, st, &name, op.operation == "sync")? {
-            Aligned::Nothing => {}
-            Aligned::Updated => op.updated.push(name),
-            Aligned::Rewritten => op.rewritten.push(name),
-            Aligned::Conflict(cur) => {
-                op.current = Some(cur);
-                return conflict_out(ctx, op).map(Some);
+        match plan(ctx, st, &name, op.operation == "sync")? {
+            Step::Nothing => {
+                op.queue.remove(0);
+            }
+            Step::Moved(base) => {
+                set_base(st, &name, &base);
+                ctx.store.save(st)?;
+                op.queue.remove(0);
+                op.updated.push(name);
+            }
+            Step::Rebase(cur, base) => {
+                op.queue.remove(0);
+                op.current = Some(cur.clone());
+                ctx.store.save_op(op)?;
+                let git = ctx.git.at(cur.worktree.as_ref().expect("set by plan"));
+                let mut args: Vec<&str> = REBASE.to_vec();
+                args.extend(["--onto", &cur.onto_sha, &base, &name]);
+                let out = git.output(&args)?;
+                if !out.status.success() {
+                    if git.rebasing()?.is_some_and(|b| b.is_none_or(|b| b == name)) {
+                        return conflict_out(ctx, op).map(Some);
+                    }
+                    return Err(Error::GitFailed(format!(
+                        "rebase of `{name}` failed: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    )));
+                }
+                complete(ctx, st, op)?;
+                continue;
             }
         }
-        ctx.store.save(st)?;
+        ctx.store.save_op(op)?;
     }
     Ok(None)
+}
+
+/// Records that the rebase of `op.current` is done. Safe to repeat after an
+/// interruption at any point.
+pub fn complete(ctx: &Ctx, st: &mut State, op: &mut Op) -> Result<()> {
+    let Some(cur) = &op.current else {
+        return Ok(());
+    };
+    set_base(st, &cur.branch, &cur.onto_sha);
+    ctx.store.save(st)?;
+    let new_tip = ctx.git.rev_parse(&format!("refs/heads/{}", cur.branch))?;
+    let same = new_tip.as_deref() == Some(&cur.old_tip);
+    if let Some(cur) = op.current.take() {
+        if same {
+            op.updated.push(cur.branch);
+        } else {
+            op.rewritten.push(cur.branch);
+        }
+    }
+    ctx.store.save_op(op)
 }
 
 pub fn restore_original(git: &Git, op: &Op) {
@@ -230,7 +285,8 @@ fn finished(st: &State, op: &Op, branches: &[String], pushed: bool) -> Out {
 }
 
 /// Describes the stopped rebase (exit 2) and persists `op.json`.
-pub fn conflict_out(ctx: &Ctx, op: &Op) -> Result<Out> {
+pub fn conflict_out(ctx: &Ctx, op: &mut Op) -> Result<Out> {
+    op.running = false;
     ctx.store.save_op(op)?;
     let cur = op.current.as_ref().expect("conflict has a current branch");
     let worktree = cur.worktree.as_ref().expect("set when the rebase started");
@@ -282,12 +338,13 @@ pub fn conflict_out(ctx: &Ctx, op: &Op) -> Result<Out> {
     })
 }
 
-enum Aligned {
+/// What it takes to align one branch.
+enum Step {
     Nothing,
-    /// Only `base` changed, the branch was not rewritten.
-    Updated,
-    Rewritten,
-    Conflict(Current),
+    /// Already sits on the parent, only `base` is outdated: this is the new one.
+    Moved(String),
+    /// Rebase, dropping everything up to the given old base.
+    Rebase(Current, String),
 }
 
 /// Finds everything that would stop the rebase of `queue` (other than conflicts)
@@ -353,47 +410,28 @@ fn rebase_base(git: &Git, name: &str, br: &Branch, t: &Tips) -> Result<String> {
     })
 }
 
-fn align(ctx: &Ctx, st: &mut State, name: &str, remote_trunk: bool) -> Result<Aligned> {
+fn plan(ctx: &Ctx, st: &State, name: &str, remote_trunk: bool) -> Result<Step> {
     let git = &ctx.git;
     let t = tips(ctx, st, name, remote_trunk)?;
     let br = st.branches[name].clone();
-    let (tip, ptip) = (t.branch.clone(), t.parent.clone());
 
-    if ptip == br.base {
-        return Ok(Aligned::Nothing);
+    if t.parent == br.base {
+        return Ok(Step::Nothing);
     }
     // the branch was moved onto the parent by hand
-    if git.is_ancestor(&ptip, &tip)? {
-        set_base(st, name, &ptip);
-        return Ok(Aligned::Updated);
+    if git.is_ancestor(&t.parent, &t.branch)? {
+        return Ok(Step::Moved(t.parent));
     }
     let base = rebase_base(git, name, &br, &t)?;
     ensure_not_in_other_worktree(git, name)?;
-    let mut args: Vec<&str> = REBASE.to_vec();
-    args.extend(["--onto", &ptip, &base, name]);
-    let out = git.output(&args)?;
-    if out.status.success() {
-        set_base(st, name, &ptip);
-        let new_tip = git.rev_parse(&format!("refs/heads/{name}"))?;
-        return Ok(if new_tip.as_deref() == Some(&tip) {
-            Aligned::Updated
-        } else {
-            Aligned::Rewritten
-        });
-    }
-    if git.rebase_in_progress()? {
-        return Ok(Aligned::Conflict(Current {
-            branch: name.to_string(),
-            onto: br.parent,
-            onto_sha: ptip,
-            old_tip: tip,
-            worktree: Some(git.toplevel()?),
-        }));
-    }
-    Err(Error::GitFailed(format!(
-        "rebase of `{name}` failed: {}",
-        String::from_utf8_lossy(&out.stderr).trim()
-    )))
+    let cur = Current {
+        branch: name.to_string(),
+        onto: br.parent,
+        onto_sha: t.parent,
+        old_tip: t.branch,
+        worktree: Some(git.toplevel()?),
+    };
+    Ok(Step::Rebase(cur, base))
 }
 
 pub fn remote_trunk_ref(st: &State) -> String {
@@ -465,6 +503,7 @@ mod tests {
             updated: updated.iter().map(|s| s.to_string()).collect(),
             push: false,
             sync: Default::default(),
+            running: false,
         }
     }
 

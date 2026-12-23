@@ -42,7 +42,7 @@ impl Ctx {
         self.store.load(&self.git)
     }
 
-    /// Precondition of commands that only touch gsmr state.
+    /// Precondition of commands that only touch gsmr state. Call with the lock held.
     pub fn require_idle(&self) -> Result<()> {
         if let Some(op) = self.store.operation() {
             return Err(Error::OperationInProgress(op));
@@ -50,7 +50,7 @@ impl Ctx {
         Ok(())
     }
 
-    /// Preconditions of commands that rewrite branches.
+    /// Preconditions of commands that rewrite branches. Call with the lock held.
     pub fn require_idle_and_clean(&self) -> Result<()> {
         self.require_idle()?;
         if self.git.is_dirty()? {
