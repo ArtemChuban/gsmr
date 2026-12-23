@@ -154,3 +154,9 @@ fn parent_and_base_complete_tracked_branches() {
         assert_eq!(complete(&r, &["gsmr", command, ""]), ["feat-a", "feat-b"]);
     }
 }
+
+#[test]
+fn restack_completes_tracked_branches() {
+    let r = crate::fixtures::chain();
+    assert_eq!(complete(&r, &["gsmr", "restack", ""]), ["feat-a", "feat-b"]);
+}

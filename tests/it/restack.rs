@@ -397,3 +397,89 @@ fn failure_midway_reports_rewritten_branches() {
     let (_, _, err) = r.text(&["restack"]);
     assert!(err.contains("already rewritten: feat-a"), "{err}");
 }
+
+/// Adds `main -> other (1) -> other-child (1)` next to the stack, stays on the
+/// current branch and amends `other`, so that the neighbour needs a restack too.
+fn neighbour(r: &crate::common::Repo) -> String {
+    let back = r.current_branch();
+    r.git(&["switch", "-q", "main"]);
+    r.branch("other", 1);
+    r.branch("other-child", 1);
+    r.gsmr_ok(&["track", "other", "--parent", "main"]);
+    r.gsmr_ok(&["track", "other-child", "--parent", "other"]);
+    r.git(&["switch", "-q", "other"]);
+    r.amend("other amended");
+    r.git(&["switch", "-q", &back]);
+    r.rev("other-child")
+}
+
+#[test]
+fn named_branch_restacks_its_stack_from_another_branch() {
+    let r = crate::fixtures::chain();
+    let other = neighbour(&r);
+    r.git(&["switch", "-q", "feat-a"]);
+    r.amend("amended");
+    r.git(&["switch", "-q", "other"]);
+    let v = r.gsmr_ok(&["restack", "feat-a"]);
+    assert_eq!(v["rewritten"], serde_json::json!(["feat-b"]));
+    assert_eq!(r.current_branch(), "other");
+    assert_eq!(r.rev("feat-b~1"), r.rev("feat-a"));
+    assert_eq!(r.rev("other-child"), other);
+}
+
+#[test]
+fn named_branch_from_a_detached_worktree_keeps_the_commit() {
+    let r = crate::fixtures::chain();
+    let other = neighbour(&r);
+    r.git(&["switch", "-q", "feat-a"]);
+    r.amend("amended");
+    r.git(&["switch", "-q", "--detach", "main"]);
+    let head = r.rev("HEAD");
+    let (code, v) = r.gsmr(&["restack"]);
+    assert_eq!(code, 1);
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(message.contains("pass a branch name"), "{message}");
+    let v = r.gsmr_ok(&["restack", "feat-b"]);
+    assert_eq!(v["rewritten"], serde_json::json!(["feat-b"]));
+    assert_eq!(r.current_branch(), "");
+    assert_eq!(r.rev("HEAD"), head);
+    assert_eq!(r.rev("other-child"), other);
+}
+
+#[test]
+fn named_branch_conflict_returns_after_continue_and_abort() {
+    for finish in ["continue", "abort"] {
+        for detached in [false, true] {
+            let r = crate::fixtures::conflicting();
+            r.git(&["switch", "-q", "main"]);
+            if detached {
+                r.git(&["switch", "-q", "--detach", "main"]);
+            }
+            let head = r.rev("HEAD");
+            let old_b = r.rev("feat-b");
+            assert_eq!(r.gsmr_code(&["restack", "feat-b"]), 2);
+            if finish == "continue" {
+                std::fs::write(r.path().join("f"), "b\n").unwrap();
+                r.git(&["add", "f"]);
+                r.gsmr_ok(&["continue"]);
+                assert_eq!(r.rev("feat-b~1"), r.rev("feat-a"));
+                assert_eq!(r.rev("feat-c~1"), r.rev("feat-b"));
+            } else {
+                r.gsmr_ok(&["abort"]);
+                assert_eq!(r.rev("feat-b"), old_b);
+            }
+            assert_eq!(r.current_branch(), if detached { "" } else { "main" });
+            assert_eq!(r.rev("HEAD"), head, "{finish}, detached: {detached}");
+        }
+    }
+}
+
+#[test]
+fn named_branch_errors() {
+    let r = crate::fixtures::chain();
+    assert_eq!(r.gsmr_err(&["restack", "main"]), "is_trunk");
+    assert_eq!(r.gsmr_err(&["restack", "nope"]), "not_tracked");
+    let (code, _, err) = r.text(&["restack", "feat-b", "--all"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("cannot be used with"), "{err}");
+}

@@ -126,8 +126,12 @@ was moved by hand. Read-only: no fetch, and it works while an operation is stopp
     #[command(after_help = "\
 Examples:
   gsmr restack          # current branch's ancestors, itself and all descendants
+  gsmr restack feat-b   # the stack of feat-b, without switching to it
   gsmr restack --all    # every tracked tree
   gsmr restack --push   # restack, then push the changed branches
+
+With a branch name the worktree stays where it was (on its branch, or detached at
+the same commit), also after `gsmr continue` and `gsmr abort`. It has to be clean.
 
 Branches whose parent still equals their base are left untouched. A branch checked
 out in another worktree is rebased there; that worktree must be clean and have no
@@ -139,6 +143,9 @@ the `push` command from the output, or pass --push to let gsmr run it (also afte
 `gsmr continue`). It covers the rewritten branches and those already on the remote
 that have local changes, and is rejected if somebody else pushed to them.")]
     Restack {
+        /// Restack the stack of this branch instead of the current one
+        #[arg(conflicts_with = "all", add = complete::tracked_branch())]
+        branch: Option<String>,
         /// Restack every tracked tree, not only the current stack
         #[arg(short, long)]
         all: bool,

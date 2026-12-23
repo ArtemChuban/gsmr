@@ -41,6 +41,8 @@ gsmr restack     # rebase the descendants onto the new feat-a
 git push --force-with-lease --force-if-includes origin feat-a feat-b   # the exact line is printed
 ```
 
+The same from anywhere, e.g. from a detached worktree: `gsmr restack feat-b`. The worktree has to be clean and is left where it was.
+
 After `feat-a` has been merged:
 
 ```bash
@@ -56,7 +58,7 @@ gsmr sync        # fetch, re-parent, rebase onto fresh main, retarget MRs, delet
 | `ls [--all] [--remote]` | Show the tree. `--remote` adds MR state, draft flag, pipeline status and target mismatches. |
 | `parent [branch]` | Print the parent of a branch (default: the current one). |
 | `base [branch]` | Print the commit after which the branch's own commits start. |
-| `restack [--all] [--push]` | Rebase branches onto their parents. Default scope: the current stack. `--push` pushes the changed branches. |
+| `restack [branch \| --all] [--push]` | Rebase branches onto their parents. Default scope: the current stack; with `branch`, its stack, without switching to it. `--push` pushes the changed branches. |
 | `sync [--all] [--push]` | Fetch, find merged branches, move the stack onto the fresh trunk, retarget MRs, delete merged branches. `--push` pushes the changed branches. |
 | `continue` / `abort` | Resume or cancel an operation stopped by a conflict or interrupted. |
 | `completions <shell>` | Print a shell completion script (bash, zsh, fish, elvish, powershell). |

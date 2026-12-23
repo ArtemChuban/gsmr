@@ -16,14 +16,17 @@ const REBASE: [&str; 3] = ["-c", "rebase.updateRefs=false", "rebase"];
 /// (`sync` fetches first); `--force-if-includes` does.
 const PUSH_FLAGS: [&str; 2] = ["--force-with-lease", "--force-if-includes"];
 
-pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
+pub fn run(ctx: &Ctx, branch: Option<String>, all: bool, push: bool) -> Result<Out> {
     let _lock = ctx.store.lock()?;
     ctx.require_idle_and_clean()?;
     let mut st = ctx.load()?;
     let git = &ctx.git;
 
     let original = git.current_branch()?;
-    let queue = select_scope(&st, all, &original, "restack")?;
+    let queue = match branch {
+        Some(name) => stack_of_named(&st, name)?,
+        None => select_scope(&st, all, &original, "restack")?,
+    };
     preflight(ctx, &st, &queue, false, None)?;
     let mut op = Op {
         operation: "restack".into(),
@@ -56,14 +59,30 @@ pub fn select_scope(
         return Ok(graph::all_ordered(st));
     }
     let cur = current.clone().ok_or_else(|| {
+        // only `restack` takes a branch name
+        let name = match command {
+            "restack" => ", pass a branch name",
+            _ => "",
+        };
         Error::GitFailed(format!(
-            "HEAD is detached: switch to a branch or use `gsmr {command} --all`"
+            "HEAD is detached: switch to a branch{name} or use `gsmr {command} --all`"
         ))
     })?;
     if !st.branches.contains_key(&cur) {
         return Err(Error::NotTracked(cur));
     }
     Ok(graph::stack_of(st, &cur))
+}
+
+/// The stack of a branch given by name.
+fn stack_of_named(st: &State, name: String) -> Result<Vec<String>> {
+    if name == st.trunk {
+        return Err(Error::IsTrunk(name));
+    }
+    if !st.branches.contains_key(&name) {
+        return Err(Error::NotTracked(name));
+    }
+    Ok(graph::stack_of(st, &name))
 }
 
 /// Journals the operation and aligns the queued branches one by one. Stops with a
