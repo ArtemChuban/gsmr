@@ -28,6 +28,7 @@ pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
         operation: "restack".into(),
         original,
         original_sha: git.run(&["rev-parse", "HEAD"])?,
+        worktree: Some(git.toplevel()?),
         current: None,
         sync: SyncData {
             scope: queue.clone(),
@@ -231,8 +232,9 @@ fn finished(st: &State, op: &Op, branches: &[String], pushed: bool) -> Out {
 /// Describes the stopped rebase (exit 2) and persists `op.json`.
 pub fn conflict_out(ctx: &Ctx, op: &Op) -> Result<Out> {
     ctx.store.save_op(op)?;
-    let git = &ctx.git;
     let cur = op.current.as_ref().expect("conflict has a current branch");
+    let worktree = cur.worktree.as_ref().expect("set when the rebase started");
+    let git = ctx.git.at(worktree);
     let files = git.conflicted_files()?;
     let commit = match git.rev_parse("REBASE_HEAD")? {
         Some(sha) => {
@@ -243,8 +245,10 @@ pub fn conflict_out(ctx: &Ctx, op: &Op) -> Result<Out> {
     };
     let next = "resolve conflicts, `git add` the files, then run `gsmr continue` (or `gsmr abort`)";
     let mut text = format!(
-        "conflict while rebasing `{}` onto `{}`\n",
-        cur.branch, cur.onto
+        "conflict while rebasing `{}` onto `{}`\nworktree: {}\n",
+        cur.branch,
+        cur.onto,
+        worktree.display()
     );
     if let Some(sha) = commit["sha"].as_str() {
         text.push_str(&format!(
@@ -267,6 +271,7 @@ pub fn conflict_out(ctx: &Ctx, op: &Op) -> Result<Out> {
             "operation": op.operation,
             "branch": cur.branch,
             "onto": cur.onto,
+            "worktree": worktree,
             "commit": commit,
             "files": files,
             "remaining": op.queue,
@@ -382,6 +387,7 @@ fn align(ctx: &Ctx, st: &mut State, name: &str, remote_trunk: bool) -> Result<Al
             onto: br.parent,
             onto_sha: ptip,
             old_tip: tip,
+            worktree: Some(git.toplevel()?),
         }));
     }
     Err(Error::GitFailed(format!(
@@ -452,6 +458,7 @@ mod tests {
             operation: "restack".into(),
             original: None,
             original_sha: String::new(),
+            worktree: None,
             current: None,
             queue: vec![],
             rewritten: rewritten.iter().map(|s| s.to_string()).collect(),

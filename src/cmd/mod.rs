@@ -5,6 +5,8 @@ pub mod sync;
 pub mod track;
 pub mod untrack;
 
+use std::path::Path;
+
 use crate::error::{Error, Result};
 use crate::git::Git;
 use crate::glab::Glab;
@@ -25,6 +27,15 @@ impl Ctx {
             glab: Glab::new(),
             store: Store::new(dir),
         })
+    }
+
+    /// The same context with git commands run in `worktree`.
+    pub fn in_worktree(&self, worktree: &Path) -> Ctx {
+        Ctx {
+            git: self.git.at(worktree),
+            glab: Glab::new(),
+            store: self.store.clone(),
+        }
     }
 
     pub fn load(&self) -> Result<State> {

@@ -73,6 +73,9 @@ pub struct Current {
     pub onto_sha: String,
     /// Tip of the branch before the rebase started.
     pub old_tip: String,
+    /// Worktree the rebase runs in (`None`: `op.json` of 0.2.4).
+    #[serde(default)]
+    pub worktree: Option<PathBuf>,
 }
 
 /// Extra data of an interrupted `sync` (`restack` only fills `scope`).
@@ -104,6 +107,10 @@ pub struct Op {
     /// Branch the user was on when the operation started (None: detached HEAD).
     pub original: Option<String>,
     pub original_sha: String,
+    /// Worktree the operation was started in, where `original` is restored
+    /// (`None`: `op.json` of 0.2.4).
+    #[serde(default)]
+    pub worktree: Option<PathBuf>,
     pub current: Option<Current>,
     /// Branches still to be aligned, in order.
     pub queue: Vec<String>,
@@ -117,6 +124,7 @@ pub struct Op {
 }
 
 /// On-disk location of gsmr data: `<git-common-dir>/gsmr`.
+#[derive(Clone)]
 pub struct Store {
     dir: PathBuf,
 }
@@ -144,15 +152,23 @@ impl Store {
         self.dir.join("state.json")
     }
 
-    fn op_path(&self) -> PathBuf {
+    pub fn op_path(&self) -> PathBuf {
         self.dir.join("op.json")
     }
 
-    /// Kind of operation (`restack`, `sync`) interrupted by a conflict, if any.
+    /// The unfinished operation, if any: its kind (`restack`, `sync`) and the
+    /// worktree it has to be resolved in.
     pub fn operation(&self) -> Option<String> {
         let raw = fs::read_to_string(self.op_path()).ok()?;
         let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-        Some(v["operation"].as_str().unwrap_or("unknown").to_string())
+        let name = v["operation"].as_str().unwrap_or("unknown");
+        let path = v["current"]["worktree"]
+            .as_str()
+            .or_else(|| v["worktree"].as_str());
+        Some(match path {
+            Some(p) => format!("{name} in {p}"),
+            None => name.to_string(),
+        })
     }
 
     pub fn load_op(&self) -> Result<Option<Op>> {
@@ -168,7 +184,9 @@ impl Store {
     pub fn save_op(&self, op: &Op) -> Result<()> {
         fs::create_dir_all(&self.dir).map_err(|e| io_err("cannot create gsmr dir", e))?;
         let tmp = self.dir.join("op.json.tmp");
-        let body = serde_json::to_string_pretty(op).expect("op serializes");
+        // fails only for a worktree path that is not UTF-8
+        let body = serde_json::to_string_pretty(op)
+            .map_err(|e| Error::State(format!("cannot save op: {e}")))?;
         fs::write(&tmp, body + "\n").map_err(|e| io_err("cannot write op", e))?;
         fs::rename(&tmp, self.op_path()).map_err(|e| io_err("cannot replace op", e))
     }
@@ -280,7 +298,9 @@ mod tests {
                 onto: "a".into(),
                 onto_sha: "2".into(),
                 old_tip: "3".into(),
+                worktree: None,
             }),
+            worktree: None,
             queue: vec!["c".into()],
             rewritten: vec!["x".into()],
             updated: vec!["y".into()],

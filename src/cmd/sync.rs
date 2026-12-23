@@ -110,6 +110,7 @@ pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
         operation: "sync".into(),
         original,
         original_sha: git.run(&["rev-parse", "HEAD"])?,
+        worktree: Some(git.toplevel()?),
         current: None,
         sync: SyncData {
             trunk_updated,

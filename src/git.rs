@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use crate::error::{Error, Result};
@@ -7,18 +7,36 @@ use crate::error::{Error, Result};
 /// Thin wrapper over the `git` binary (overridable with `GSMR_GIT`).
 pub struct Git {
     bin: OsString,
+    /// Worktree the commands run in; `None` is the current directory.
+    dir: Option<PathBuf>,
 }
 
 impl Git {
     pub fn new() -> Git {
         Git {
             bin: std::env::var_os("GSMR_GIT").unwrap_or_else(|| "git".into()),
+            dir: None,
+        }
+    }
+
+    /// The same git, run in another worktree of the repository.
+    pub fn at(&self, worktree: &Path) -> Git {
+        Git {
+            bin: self.bin.clone(),
+            dir: Some(worktree.to_path_buf()),
         }
     }
 
     pub fn output(&self, args: &[&str]) -> Result<Output> {
-        Command::new(&self.bin)
-            .args(args)
+        let mut cmd = Command::new(&self.bin);
+        if let Some(dir) = &self.dir {
+            // a git hook sets these, and they would win over the directory
+            cmd.current_dir(dir)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE");
+        }
+        cmd.args(args)
             .env("LC_ALL", "C")
             // never open an editor (rebase --continue, commit messages)
             .env("GIT_EDITOR", "true")
@@ -133,15 +151,39 @@ impl Git {
         self.try_run(&["remote", "get-url", "origin"])
     }
 
-    /// True while a rebase is stopped (merge or apply backend).
-    pub fn rebase_in_progress(&self) -> Result<bool> {
+    /// Absolute path of a file in the git directory of the worktree.
+    pub fn git_path(&self, name: &str) -> Result<PathBuf> {
+        self.run(&["rev-parse", "--path-format=absolute", "--git-path", name])
+            .map(PathBuf::from)
+    }
+
+    /// The stopped or running rebase, if there is one (merge or apply backend):
+    /// `Some(None)` when it does not say which branch it rebases.
+    pub fn rebasing(&self) -> Result<Option<Option<String>>> {
         for dir in ["rebase-merge", "rebase-apply"] {
-            let path = self.run(&["rev-parse", "--path-format=absolute", "--git-path", dir])?;
-            if std::path::Path::new(&path).exists() {
-                return Ok(true);
+            let path = self.git_path(dir)?;
+            if path.exists() {
+                let head = std::fs::read_to_string(path.join("head-name")).ok();
+                return Ok(Some(head.and_then(|h| {
+                    h.trim().strip_prefix("refs/heads/").map(str::to_string)
+                })));
             }
         }
-        Ok(false)
+        Ok(None)
+    }
+
+    pub fn rebase_in_progress(&self) -> Result<bool> {
+        Ok(self.rebasing()?.is_some())
+    }
+
+    /// Paths of all worktrees, including the ones whose directory is gone.
+    pub fn worktrees(&self) -> Result<Vec<PathBuf>> {
+        Ok(self
+            .run(&["worktree", "list", "--porcelain"])?
+            .lines()
+            .filter_map(|l| l.strip_prefix("worktree "))
+            .map(PathBuf::from)
+            .collect())
     }
 
     /// Commits a ref pointed to over time, newest first.

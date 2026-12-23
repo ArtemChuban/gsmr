@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `continue` and `abort` work from any worktree of the repository: `op.json` remembers where the operation was started and where its rebase stopped. Previously `abort` run elsewhere reported success while the rebase stayed unfinished and could no longer be continued.
+- `abort` removes the operation only after the rebase is cancelled or found to be gone. If the worktree was removed, `abort` clears the operation and says so (`missing_worktrees` in `--json` output).
+- The conflict output and the `operation_in_progress` error name the worktree (`worktree` in `--json` output).
+
 ## 0.2.4
 
 ### Fixed

@@ -77,6 +77,8 @@ gsmr pushes only on request (`restack --push`, `sync --push`). Otherwise, after 
 
 `restack` and `sync` stop on a rebase conflict with exit code 2 and list the files. Resolve them, `git add` the files, then run `gsmr continue`, or run `gsmr abort`. While an operation is stopped, other commands are refused.
 
+The output names the worktree where the conflicts are. `gsmr continue` and `gsmr abort` can be run from any worktree of the repository: they act where the operation was started and where the rebase stopped. If that worktree has been removed, `gsmr abort` clears the operation.
+
 ## Scripting
 
 Every command accepts `--json` and prints exactly one object on stdout: `{"ok": true, ...}` or `{"ok": false, "error": {"code", "message", "hint"}}`. If a command fails after it has already changed something, `error` also has `rewritten` and `merged_not_deleted`.

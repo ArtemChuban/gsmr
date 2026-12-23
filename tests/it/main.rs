@@ -13,3 +13,4 @@ mod state;
 mod sync;
 mod track;
 mod untrack;
+mod worktree;

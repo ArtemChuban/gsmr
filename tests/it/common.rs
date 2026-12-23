@@ -182,10 +182,15 @@ esac
 
     /// Runs gsmr with --json, returns (exit code, parsed stdout).
     pub fn gsmr(&self, args: &[&str]) -> (i32, Value) {
+        self.gsmr_in(self.path(), args)
+    }
+
+    /// Like `gsmr`, run from `dir` (e.g. another worktree).
+    pub fn gsmr_in(&self, dir: &Path, args: &[&str]) -> (i32, Value) {
         let out = Command::new(env!("CARGO_BIN_EXE_gsmr"))
             .args(args)
             .arg("--json")
-            .current_dir(self.path())
+            .current_dir(dir)
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@t")
             .env("GIT_COMMITTER_NAME", "t")
