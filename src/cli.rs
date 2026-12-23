@@ -12,7 +12,8 @@ use crate::complete;
 gsmr stores which branch sits on top of which (locally, in <git-common-dir>/gsmr) \
 and does what follows from that. Create branches with `git`, MRs with `glab`, push with `git`.\n\n\
 Every command accepts --json and then prints exactly one JSON object on stdout: \
-`{\"ok\": true, ...}` or `{\"ok\": false, \"error\": {\"code\", \"message\", \"hint\"}}`.\n\
+`{\"ok\": true, ...}` or `{\"ok\": false, \"error\": {\"code\", \"message\", \"hint\"}}`. Without it, `parent` and `base` \
+print just the value.\n\
 Exit codes: 0 success, 1 error, 2 stopped and needs user action (e.g. a rebase conflict).\n\n\
 Error codes (`error.code`): not_a_repo, dirty_worktree, operation_in_progress, no_operation, \
 branch_not_found, not_tracked, parent_required, parent_not_tracked, cycle, has_children, \
@@ -91,6 +92,35 @@ the tracked parent; `gsmr sync` fixes that). In JSON this is the `remote` object
         /// Colorize the output (default: only on a terminal; honors NO_COLOR)
         #[arg(long, value_enum, default_value_t = ColorMode::Auto)]
         color: ColorMode,
+    },
+    /// Print the parent of a branch (default: the current one)
+    #[command(after_help = "\
+Examples:
+  gsmr parent                                          # the parent of the current branch
+  gsmr parent feat-b
+  glab mr create --target-branch \"$(gsmr parent)\"
+
+Prints exactly one line, the name of the parent. Only reads gsmr's data, so it also
+works for a branch that is gone from git and while an operation is stopped.")]
+    Parent {
+        /// Tracked branch
+        #[arg(add = complete::tracked_branch())]
+        branch: Option<String>,
+    },
+    /// Print the commit after which a branch's own commits start
+    #[command(after_help = "\
+Examples:
+  git rebase -i --autosquash \"$(gsmr base)\"    # only the branch's own commits
+  git log \"$(gsmr base feat-b)..feat-b\"
+
+Prints exactly one line, a full commit id, such that `<base>..<branch>` has no commits
+of other branches. It is found from the stored base and the tip of the parent (for the
+trunk: the local branch and `<remote>/<trunk>`), so it stays right after the branch
+was moved by hand. Read-only: no fetch, and it works while an operation is stopped.")]
+    Base {
+        /// Tracked branch
+        #[arg(add = complete::tracked_branch())]
+        branch: Option<String>,
     },
     /// Rebase branches onto their parents (default: the stack of the current branch)
     #[command(after_help = "\

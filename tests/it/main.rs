@@ -8,6 +8,7 @@ mod binaries;
 mod cli;
 mod completion;
 mod ls;
+mod query;
 mod restack;
 mod resume;
 mod state;

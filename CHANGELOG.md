@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `gsmr parent [branch]` and `gsmr base [branch]` print the parent of a branch and the commit after which its own commits start, for use in other commands.
+
 ### Changed
 
 - `restack` and `sync` rebase a branch that is checked out in another worktree right there, if that worktree is clean. They are listed in the output (`rebased_in_worktrees` in `--json`). The `branch_in_other_worktree` error now means that such a worktree has uncommitted changes, has an unfinished operation or is gone.

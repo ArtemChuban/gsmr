@@ -54,6 +54,8 @@ gsmr sync        # fetch, re-parent, rebase onto fresh main, retarget MRs, delet
 | `track <branch> [--parent P] [--base SHA]` | Start tracking a branch, or re-parent a tracked one. Without `--parent`, the parent is the target branch of the branch's open MR. |
 | `untrack <branch>` | Stop tracking. The git branch is left alone. |
 | `ls [--all] [--remote]` | Show the tree. `--remote` adds MR state, draft flag, pipeline status and target mismatches. |
+| `parent [branch]` | Print the parent of a branch (default: the current one). |
+| `base [branch]` | Print the commit after which the branch's own commits start. |
 | `restack [--all] [--push]` | Rebase branches onto their parents. Default scope: the current stack. `--push` pushes the changed branches. |
 | `sync [--all] [--push]` | Fetch, find merged branches, move the stack onto the fresh trunk, retarget MRs, delete merged branches. `--push` pushes the changed branches. |
 | `continue` / `abort` | Resume or cancel an operation stopped by a conflict or interrupted. |
@@ -86,6 +88,16 @@ An operation interrupted by a signal or a crash is resumed the same way: `gsmr c
 ## Scripting
 
 Every command accepts `--json` and prints exactly one object on stdout: `{"ok": true, ...}` or `{"ok": false, "error": {"code", "message", "hint"}}`. If a command fails after it has already changed something, `error` also has `rewritten` and `merged_not_deleted`.
+
+`parent` and `base` print one line with just the value (with `--json`: `branch` plus `parent` or `base`), so they fit into other commands:
+
+```bash
+glab mr create --target-branch "$(gsmr parent)"
+git rebase -i --autosquash "$(gsmr base)"   # only the commits of this branch
+git log "$(gsmr base feat-b)..feat-b"
+```
+
+`base` is not just the stored one: it follows a branch that was moved by hand, so `base..branch` never has commits of the parent. Both commands only read and work while an operation is stopped.
 
 Exit codes: `0` success, `1` error, `2` stopped and needs user action.
 

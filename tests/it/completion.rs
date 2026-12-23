@@ -146,3 +146,11 @@ fn completes_branch_names() {
         ["main", "feat-a"]
     );
 }
+
+#[test]
+fn parent_and_base_complete_tracked_branches() {
+    for command in ["parent", "base"] {
+        let r = crate::fixtures::chain();
+        assert_eq!(complete(&r, &["gsmr", command, ""]), ["feat-a", "feat-b"]);
+    }
+}

@@ -46,6 +46,8 @@ fn main() {
         } => cmd::track::run(&ctx, branch, parent, base),
         Command::Untrack { branch } => cmd::untrack::run(&ctx, branch),
         Command::Ls { all, remote, color } => cmd::ls::run(&ctx, all, remote, color),
+        Command::Parent { branch } => cmd::query::run_parent(&ctx, branch),
+        Command::Base { branch } => cmd::query::run_base(&ctx, branch),
         Command::Restack { all, push } => cmd::restack::run(&ctx, all, push),
         Command::Sync { all, push } => cmd::sync::run(&ctx, all, push),
         Command::Continue => cmd::resume::run_continue(&ctx),

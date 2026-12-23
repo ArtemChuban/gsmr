@@ -1,4 +1,5 @@
 pub mod ls;
+pub mod query;
 pub mod restack;
 pub mod resume;
 pub mod sync;

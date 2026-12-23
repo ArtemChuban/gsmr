@@ -463,7 +463,7 @@ pub fn set_base(st: &mut State, name: &str, base: &str) {
 }
 
 /// Newest reflog entry of the parent that is an ancestor of the branch.
-fn recover_base(git: &Git, parent_ref: &str, tip: &str) -> Result<Option<String>> {
+pub fn recover_base(git: &Git, parent_ref: &str, tip: &str) -> Result<Option<String>> {
     for sha in git.reflog(parent_ref)? {
         if git.is_ancestor(&sha, tip)? {
             return Ok(Some(sha));
