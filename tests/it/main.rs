@@ -7,6 +7,7 @@ mod interrupt;
 mod binaries;
 mod cli;
 mod completion;
+mod dry_run;
 mod ls;
 mod query;
 mod restack;

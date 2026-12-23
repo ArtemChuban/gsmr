@@ -129,6 +129,7 @@ Examples:
   gsmr restack feat-b   # the stack of feat-b, without switching to it
   gsmr restack --all    # every tracked tree
   gsmr restack --push   # restack, then push the changed branches
+  gsmr restack --dry-run
 
 With a branch name the worktree stays where it was (on its branch, or detached at
 the same commit), also after `gsmr continue` and `gsmr abort`. It has to be clean.
@@ -141,7 +142,12 @@ gsmr stops with exit code 2 and prints the files and the next step; resolve them
 `git add` the files and run `gsmr continue` (or `gsmr abort`). Afterwards push with
 the `push` command from the output, or pass --push to let gsmr run it (also after
 `gsmr continue`). It covers the rewritten branches and those already on the remote
-that have local changes, and is rejected if somebody else pushed to them.")]
+that have local changes, and is rejected if somebody else pushed to them.
+
+--dry-run shows what the same command would do: which branches would be rebased (onto
+what, how many commits, in which worktree) or only get a new base, and which would be
+pushed. It changes nothing and fails with the same errors. Conflicts are not predicted.
+With --json everything is inside `plan`; `status` is `planned` or `up_to_date`.")]
     Restack {
         /// Restack the stack of this branch instead of the current one
         #[arg(conflicts_with = "all", add = complete::tracked_branch())]
@@ -152,6 +158,9 @@ that have local changes, and is rejected if somebody else pushed to them.")]
         /// Push the changed branches when done (never overwrites commits of others)
         #[arg(short, long)]
         push: bool,
+        /// Only show what the command would do
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Fetch, detect merged branches, move the stack onto the fresh trunk, retarget MRs
     #[command(after_help = "\
@@ -159,6 +168,7 @@ Examples:
   gsmr sync          # the stack of the current branch
   gsmr sync --all    # every tracked tree
   gsmr sync --push   # sync, then push the changed branches
+  gsmr sync --dry-run
 
 Steps: `git fetch`; find merged branches (merge request state `merged`, or, without
 an MR, a branch whose commits are already in `<remote>/<trunk>`); re-parent their
@@ -169,7 +179,13 @@ parent). A branch with commits that are not in its merged MR is kept, with a war
 a merged branch checked out in another worktree is not deleted. Other worktrees and
 conflicts are handled as for restack (exit code 2: `gsmr continue` / `gsmr abort`).
 Nothing is pushed unless you pass --push; otherwise push the branches listed in `push`
-yourself. Needs `glab`.")]
+yourself. Needs `glab`.
+
+--dry-run shows what the same command would do and fails with the same errors. It does
+run `git fetch` (without tags), since a plan based on old data would be wrong: only
+remote-tracking refs and objects are updated. Local branches, worktrees, gsmr data and
+GitLab stay as they are (`glab` is only asked). Conflicts are not predicted. With
+--json everything is inside `plan`; `status` is `planned` or `up_to_date`.")]
     Sync {
         /// Sync every tracked tree, not only the current stack
         #[arg(short, long)]
@@ -177,6 +193,9 @@ yourself. Needs `glab`.")]
         /// Push the changed branches when done (never overwrites commits of others)
         #[arg(short, long)]
         push: bool,
+        /// Only show what the command would do
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Continue an operation stopped by a conflict or interrupted
     #[command(after_help = "\

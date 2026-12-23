@@ -58,8 +58,8 @@ gsmr sync        # fetch, re-parent, rebase onto fresh main, retarget MRs, delet
 | `ls [--all] [--remote]` | Show the tree. `--remote` adds MR state, draft flag, pipeline status and target mismatches. |
 | `parent [branch]` | Print the parent of a branch (default: the current one). |
 | `base [branch]` | Print the commit after which the branch's own commits start. |
-| `restack [branch \| --all] [--push]` | Rebase branches onto their parents. Default scope: the current stack; with `branch`, its stack, without switching to it. `--push` pushes the changed branches. |
-| `sync [--all] [--push]` | Fetch, find merged branches, move the stack onto the fresh trunk, retarget MRs, delete merged branches. `--push` pushes the changed branches. |
+| `restack [branch \| --all] [--push] [--dry-run]` | Rebase branches onto their parents. Default scope: the current stack; with `branch`, its stack, without switching to it. `--push` pushes the changed branches. |
+| `sync [--all] [--push] [--dry-run]` | Fetch, find merged branches, move the stack onto the fresh trunk, retarget MRs, delete merged branches. `--push` pushes the changed branches. |
 | `continue` / `abort` | Resume or cancel an operation stopped by a conflict or interrupted. |
 | `completions <shell>` | Print a shell completion script (bash, zsh, fish, elvish, powershell). |
 
@@ -78,6 +78,25 @@ gsmr pushes only on request (`restack --push`, `sync --push`). Otherwise, after 
 A branch that is checked out in another worktree is rebased in that worktree, which stays on it. The worktree must be clean (untracked files do not count) and have no unfinished rebase, merge, cherry-pick, revert or bisect; otherwise `restack` and `sync` change nothing and fail with `branch_in_other_worktree`. `sync` does not delete a merged branch that is checked out in another worktree.
 
 `sync` treats a branch as merged only if all of its commits are in the merged MR or in the trunk. Otherwise the branch is kept and a warning is printed.
+
+## Dry run
+
+`restack --dry-run` and `sync --dry-run` show what the same command would do, without doing it:
+
+```bash
+gsmr sync --dry-run
+gsmr restack feat-b --dry-run --json
+```
+
+The plan comes from the same code as the real run, and the command fails with the same errors. It lists the branches to be rebased (onto what, how many commits, in which worktree) or to get a new base only, and the branches to push; `sync` also lists the trunk changes, merged branches (deleted or kept, and why), new parents, MR retargets and warnings. `sync --dry-run` does run `git fetch` (without tags): only remote-tracking refs and objects change. Conflicts are not predicted.
+
+With `--json` everything is inside `plan`, and `status` is `planned` or `up_to_date`:
+
+```json
+{"ok": true, "dry_run": true, "operation": "restack", "status": "planned", "plan": {
+  "branches": [{"branch": "b", "action": "rebase", "onto": "a", "commits": 1, "worktree": "/path"}],
+  "push": {"branches": ["b"], "will_push": false}}}
+```
 
 ## Conflicts
 

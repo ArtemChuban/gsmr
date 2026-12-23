@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use super::{Ctx, short};
+use super::{Ctx, dry_run, short};
 use crate::error::{Error, Result};
 use crate::git::Git;
 use crate::graph;
@@ -16,13 +16,16 @@ const REBASE: [&str; 3] = ["-c", "rebase.updateRefs=false", "rebase"];
 /// (`sync` fetches first); `--force-if-includes` does.
 const PUSH_FLAGS: [&str; 2] = ["--force-with-lease", "--force-if-includes"];
 
-pub fn run(ctx: &Ctx, branch: Option<String>, all: bool, push: bool) -> Result<Out> {
+pub fn run(ctx: &Ctx, branch: Option<String>, all: bool, push: bool, dry_run: bool) -> Result<Out> {
     let _lock = ctx.store.lock()?;
     ctx.require_idle_and_clean()?;
     let mut st = ctx.load()?;
     let git = &ctx.git;
 
     let prepared = prepare(ctx, &st, branch, all)?;
+    if dry_run {
+        return dry_run::restack(ctx, &st, &prepared, push);
+    }
     let mut op = Op {
         operation: "restack".into(),
         original: prepared.original,
@@ -49,6 +52,7 @@ pub struct Prepared {
     pub original: Option<String>,
     /// Branches to align, parents before children.
     pub queue: Vec<String>,
+    pub steps: Vec<(String, Step)>,
 }
 
 pub fn prepare(ctx: &Ctx, st: &State, branch: Option<String>, all: bool) -> Result<Prepared> {
@@ -57,8 +61,12 @@ pub fn prepare(ctx: &Ctx, st: &State, branch: Option<String>, all: bool) -> Resu
         Some(name) => stack_of_named(st, name)?,
         None => select_scope(st, all, &original, "restack")?,
     };
-    plan(ctx, st, &queue, false, None)?;
-    Ok(Prepared { original, queue })
+    let steps = plan(ctx, st, &queue, false, None)?;
+    Ok(Prepared {
+        original,
+        queue,
+        steps,
+    })
 }
 
 /// Branches a command works on: everything, or the stack of the current branch.

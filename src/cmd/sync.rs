@@ -2,23 +2,26 @@ use std::collections::HashSet;
 
 use serde_json::json;
 
-use super::Ctx;
 use super::restack::{
-    drive, elsewhere_json, elsewhere_lines, plan, push_branches, push_command, remote_trunk_ref,
-    select_scope, unpushed_after,
+    Step, drive, elsewhere_json, elsewhere_lines, plan, push_branches, push_command,
+    remote_trunk_ref, select_scope, unpushed_after,
 };
+use super::{Ctx, dry_run};
 use crate::error::{Error, Result};
 use crate::glab::Mr;
 use crate::output::Out;
 use crate::state::{Branch, Op, State, SyncData};
 
-pub fn run(ctx: &Ctx, all: bool, push: bool) -> Result<Out> {
+pub fn run(ctx: &Ctx, all: bool, push: bool, dry_run: bool) -> Result<Out> {
     let _lock = ctx.store.lock()?;
     ctx.require_idle_and_clean()?;
     let mut st = ctx.load()?;
     let git = &ctx.git;
 
-    let prepared = prepare(ctx, &mut st, all)?;
+    let prepared = prepare(ctx, &mut st, all, dry_run)?;
+    if dry_run {
+        return dry_run::sync(ctx, &mut st, &prepared, push);
+    }
     let mut op = Op {
         operation: "sync".into(),
         original: prepared.original,
@@ -42,16 +45,23 @@ pub struct Prepared {
     pub original: Option<String>,
     /// The changes; `scope` lists the branches to align, parents before children.
     pub sync: SyncData,
+    pub steps: Vec<(String, Step)>,
 }
 
 /// Fetches and decides what `sync` does. Apart from the fetch nothing changes:
 /// `st` is updated in memory only, to the way it is going to be.
-pub fn prepare(ctx: &Ctx, st: &mut State, all: bool) -> Result<Prepared> {
+pub fn prepare(ctx: &Ctx, st: &mut State, all: bool, dry_run: bool) -> Result<Prepared> {
     let git = &ctx.git;
     let original = git.current_branch()?;
     let scope = select_scope(st, all, &original, "sync")?;
 
-    git.run(&["fetch", &st.remote])?;
+    // a dry run may only update remote-tracking refs, so it must not bring tags
+    let mut fetch = vec!["fetch"];
+    if dry_run {
+        fetch.push("--no-tags");
+    }
+    fetch.push(&st.remote);
+    git.run(&fetch)?;
     let trunk_changed = follow_remote_head(ctx, st)?;
     let trunk_ref = remote_trunk_ref(st);
     let trunk_tip = git
@@ -135,7 +145,7 @@ pub fn prepare(ctx: &Ctx, st: &mut State, all: bool) -> Result<Prepared> {
         .into_iter()
         .filter(|n| st.branches.contains_key(n))
         .collect();
-    plan(ctx, st, &queue, true, None)?;
+    let steps = plan(ctx, st, &queue, true, None)?;
 
     Ok(Prepared {
         original,
@@ -148,6 +158,7 @@ pub fn prepare(ctx: &Ctx, st: &mut State, all: bool) -> Result<Prepared> {
             warnings,
             scope: queue,
         },
+        steps,
     })
 }
 
@@ -217,7 +228,7 @@ fn mr_contains(
     if git.rev_parse(sha)?.is_none() {
         // the source branch is usually gone, but GitLab keeps this ref
         let mr_ref = format!("refs/merge-requests/{}/head", mr.iid);
-        git.output(&["fetch", "-q", &st.remote, &mr_ref])?;
+        git.output(&["fetch", "-q", "--no-tags", &st.remote, &mr_ref])?;
         if git.rev_parse(sha)?.is_none() {
             return Ok(false);
         }

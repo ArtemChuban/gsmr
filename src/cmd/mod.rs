@@ -1,3 +1,4 @@
+pub mod dry_run;
 pub mod ls;
 pub mod query;
 pub mod restack;

@@ -6,6 +6,7 @@
 
 - `gsmr parent [branch]` and `gsmr base [branch]` print the parent of a branch and the commit after which its own commits start, for use in other commands.
 - `gsmr restack <branch>` restacks the stack of a branch without switching to it. The worktree stays on its branch or detached commit, also after `continue` and `abort`.
+- `restack --dry-run` and `sync --dry-run` show what the command would do, computed by the same code as the real run.
 
 ### Changed
 
