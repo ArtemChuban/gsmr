@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use super::Ctx;
-use super::restack::{complete, conflict_out, drive, preflight, restore_original};
+use super::restack::{complete, conflict_out, drive, plan, restore_original};
 use super::sync::apply_to_state;
 use crate::error::{Error, Result};
 use crate::git::Git;
@@ -81,7 +81,7 @@ pub fn run_continue(ctx: &Ctx) -> Result<Out> {
 fn ensure_worktrees(ctx: &Ctx, st: &State, op: &Op, moved: Option<&str>) -> Result<()> {
     let mut st = st.clone();
     apply_to_state(&mut st, &op.sync);
-    match preflight(ctx, &st, &op.queue, op.operation == "sync", moved) {
+    match plan(ctx, &st, &op.queue, op.operation == "sync", moved) {
         Err(e @ Error::BranchInOtherWorktree { .. }) => Err(e),
         _ => Ok(()),
     }

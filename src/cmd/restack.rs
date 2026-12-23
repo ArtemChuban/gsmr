@@ -22,23 +22,18 @@ pub fn run(ctx: &Ctx, branch: Option<String>, all: bool, push: bool) -> Result<O
     let mut st = ctx.load()?;
     let git = &ctx.git;
 
-    let original = git.current_branch()?;
-    let queue = match branch {
-        Some(name) => stack_of_named(&st, name)?,
-        None => select_scope(&st, all, &original, "restack")?,
-    };
-    preflight(ctx, &st, &queue, false, None)?;
+    let prepared = prepare(ctx, &st, branch, all)?;
     let mut op = Op {
         operation: "restack".into(),
-        original,
+        original: prepared.original,
         original_sha: git.run(&["rev-parse", "HEAD"])?,
         worktree: Some(git.toplevel()?),
         current: None,
         sync: SyncData {
-            scope: queue.clone(),
+            scope: prepared.queue.clone(),
             ..Default::default()
         },
-        queue,
+        queue: prepared.queue,
         rewritten: vec![],
         updated: vec![],
         push,
@@ -46,6 +41,24 @@ pub fn run(ctx: &Ctx, branch: Option<String>, all: bool, push: bool) -> Result<O
         running: true,
     };
     drive(ctx, &mut st, &mut op, false)
+}
+
+/// What `restack` is going to work on. Finding it out changes nothing.
+pub struct Prepared {
+    /// Branch of the current worktree (None: detached HEAD).
+    pub original: Option<String>,
+    /// Branches to align, parents before children.
+    pub queue: Vec<String>,
+}
+
+pub fn prepare(ctx: &Ctx, st: &State, branch: Option<String>, all: bool) -> Result<Prepared> {
+    let original = ctx.git.current_branch()?;
+    let queue = match branch {
+        Some(name) => stack_of_named(st, name)?,
+        None => select_scope(st, all, &original, "restack")?,
+    };
+    plan(ctx, st, &queue, false, None)?;
+    Ok(Prepared { original, queue })
 }
 
 /// Branches a command works on: everything, or the stack of the current branch.
@@ -144,19 +157,18 @@ fn partial(git: &Git, op: &Op, e: Error) -> Error {
 /// Branches to push after the operation: the rewritten ones and those already on the
 /// remote whose local version has something new (e.g. an amended parent). Without the
 /// latter the MRs of their children would show foreign commits.
-pub fn unpushed(git: &Git, st: &State, op: &Op) -> Result<Vec<String>> {
-    // `op.json` of older versions has no scope for `restack`
-    let scope = if op.sync.scope.is_empty() {
-        &op.rewritten
-    } else {
-        &op.sync.scope
-    };
+pub fn unpushed(
+    git: &Git,
+    st: &State,
+    scope: &[String],
+    rewritten: &[String],
+) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for name in scope {
         let Some(tip) = git.rev_parse(&format!("refs/heads/{name}"))? else {
             continue;
         };
-        let rewritten = op.rewritten.contains(name);
+        let rewritten = rewritten.contains(name);
         let needed = match git.rev_parse(&format!("refs/remotes/{}/{name}", st.remote))? {
             None => rewritten,
             Some(remote) => remote != tip && (rewritten || !git.is_ancestor(&tip, &remote)?),
@@ -166,6 +178,17 @@ pub fn unpushed(git: &Git, st: &State, op: &Op) -> Result<Vec<String>> {
         }
     }
     Ok(out)
+}
+
+/// `unpushed` for a finished operation.
+pub fn unpushed_after(git: &Git, st: &State, op: &Op) -> Result<Vec<String>> {
+    // `op.json` of older versions has no scope for `restack`
+    let scope = if op.sync.scope.is_empty() {
+        &op.rewritten
+    } else {
+        &op.sync.scope
+    };
+    unpushed(git, st, scope, &op.rewritten)
 }
 
 /// Pushes the branches if `--push` was given. Returns whether it pushed.
@@ -188,14 +211,14 @@ pub fn push_branches(ctx: &Ctx, st: &State, op: &Op, branches: &[String]) -> Res
 }
 
 fn finish_restack(ctx: &Ctx, st: &State, op: &Op) -> Result<Out> {
-    let branches = unpushed(&ctx.git, st, op)?;
+    let branches = unpushed_after(&ctx.git, st, op)?;
     let pushed = push_branches(ctx, st, op, &branches)?;
     Ok(finished(st, op, &branches, pushed))
 }
 
 fn drive_inner(ctx: &Ctx, st: &mut State, op: &mut Op) -> Result<Option<Out>> {
     while let Some(name) = op.queue.first().cloned() {
-        match plan(ctx, st, &name, op.operation == "sync")? {
+        match step(ctx, st, &name, op.operation == "sync", false)? {
             Step::Nothing => {
                 op.queue.remove(0);
             }
@@ -209,7 +232,7 @@ fn drive_inner(ctx: &Ctx, st: &mut State, op: &mut Op) -> Result<Option<Out>> {
                 op.queue.remove(0);
                 op.current = Some(cur.clone());
                 ctx.store.save_op(op)?;
-                let git = ctx.git.at(cur.worktree.as_ref().expect("set by plan"));
+                let git = ctx.git.at(cur.worktree.as_ref().expect("set by step"));
                 let mut args: Vec<&str> = REBASE.to_vec();
                 args.extend(["--onto", &cur.onto_sha, &base, &name]);
                 let out = git.output(&args)?;
@@ -369,7 +392,7 @@ pub fn conflict_out(ctx: &Ctx, op: &mut Op) -> Result<Out> {
 }
 
 /// What it takes to align one branch.
-enum Step {
+pub enum Step {
     Nothing,
     /// Already sits on the parent, only `base` is outdated: this is the new one.
     Moved(String),
@@ -377,31 +400,31 @@ enum Step {
     Rebase(Current, String),
 }
 
-/// Finds everything that would stop the rebase of `queue` (other than conflicts)
-/// before any branch is touched: missing branches, other worktrees that cannot be
-/// rebased in, lost bases. `queue` lists parents before children; `moved` is a branch
-/// outside of it that is being rebased.
-pub fn preflight(
+/// What aligning `queue` takes, decided before any branch is touched. Fails on
+/// everything that would stop the rebase (other than conflicts): missing branches,
+/// other worktrees that cannot be rebased in, lost bases. `queue` lists parents
+/// before children; `moved` is a branch outside of it that is being rebased.
+pub fn plan(
     ctx: &Ctx,
     st: &State,
     queue: &[String],
     remote_trunk: bool,
     moved: Option<&str>,
-) -> Result<()> {
-    let git = &ctx.git;
+) -> Result<Vec<(String, Step)>> {
     let mut moving: HashSet<&str> = moved.into_iter().collect();
+    let mut steps = Vec::new();
     for name in queue {
-        let t = tips(ctx, st, name, remote_trunk)?;
-        let br = &st.branches[name];
-        let moves = moving.contains(br.parent.as_str())
-            || (t.parent != br.base && !git.is_ancestor(&t.parent, &t.branch)?);
-        if moves {
-            rebase_base(git, name, br, &t)?;
-            worktree_for(git, name)?;
+        let parent_moves = st
+            .branches
+            .get(name)
+            .is_some_and(|b| moving.contains(b.parent.as_str()));
+        let step = step(ctx, st, name, remote_trunk, parent_moves)?;
+        if matches!(step, Step::Rebase(..)) {
             moving.insert(name);
         }
+        steps.push((name.clone(), step));
     }
-    Ok(())
+    Ok(steps)
 }
 
 struct Tips {
@@ -447,17 +470,21 @@ fn rebase_base(git: &Git, name: &str, br: &Branch, t: &Tips) -> Result<String> {
     })
 }
 
-fn plan(ctx: &Ctx, st: &State, name: &str, remote_trunk: bool) -> Result<Step> {
+/// `parent_moves`: the parent is going to be rebased first, so the branch has to
+/// follow it wherever the parent is now.
+fn step(ctx: &Ctx, st: &State, name: &str, remote_trunk: bool, parent_moves: bool) -> Result<Step> {
     let git = &ctx.git;
     let t = tips(ctx, st, name, remote_trunk)?;
     let br = st.branches[name].clone();
 
-    if t.parent == br.base {
-        return Ok(Step::Nothing);
-    }
-    // the branch was moved onto the parent by hand
-    if git.is_ancestor(&t.parent, &t.branch)? {
-        return Ok(Step::Moved(t.parent));
+    if !parent_moves {
+        if t.parent == br.base {
+            return Ok(Step::Nothing);
+        }
+        // the branch was moved onto the parent by hand
+        if git.is_ancestor(&t.parent, &t.branch)? {
+            return Ok(Step::Moved(t.parent));
+        }
     }
     let base = rebase_base(git, name, &br, &t)?;
     let worktree = worktree_for(git, name)?;
